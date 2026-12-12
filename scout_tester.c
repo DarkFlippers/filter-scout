@@ -1,36 +1,55 @@
 #include "scout_tester.h"
 #include "scout_poller.h"
+#include "scout_iso14443a.h"
 
 #include <furi.h>
 #include <furi_hal.h>
 #include <nfc/helpers/iso14443_crc.h>
 #include <nfc/protocols/mf_classic/mf_classic.h>
+#include <nfc/protocols/mf_ultralight/mf_ultralight.h>
 
 #define TAG "ScoutTester"
 
-#define SCOUT_TESTER_CASCADE_MAX  (3U)
-#define SCOUT_TESTER_CASCADE_TAG  (0x88U)
-#define SCOUT_TESTER_SAK_CASCADE  (0x04U)
-#define SCOUT_TESTER_SELECT_TRIES (2U) // a slow emulator may need a second field cycle
-#define SCOUT_TESTER_READER_REQAS (2U) // the reader polls again when the ATQA is missing
-#define SCOUT_TESTER_PAUSE_REQAS  (3U)
-#define SCOUT_TESTER_OFF_MS       (50U)
-#define SCOUT_TESTER_SWEEP_OFF_MS (10U)
-#define SCOUT_TESTER_WAIT_MS      (200U)
-#define SCOUT_TESTER_FAILS_MAX    (3U)
+#define SCOUT_TESTER_CASCADE_MAX   (3U)
+#define SCOUT_TESTER_CASCADE_TAG   (0x88U)
+#define SCOUT_TESTER_SAK_CASCADE   (0x04U)
+#define SCOUT_TESTER_SELECT_TRIES  (2U) // a slow emulator may need a second field cycle
+#define SCOUT_TESTER_READER_REQAS  (2U) // the reader polls again when the ATQA is missing
+#define SCOUT_TESTER_PAUSE_REQAS   (3U)
+#define SCOUT_TESTER_OFF_MS        (50U)
+#define SCOUT_TESTER_SWEEP_OFF_MS  (10U)
+#define SCOUT_TESTER_WAIT_MS       (200U)
+#define SCOUT_TESTER_FAILS_MAX     (3U)
 // A step goes by the majority: a reply near the mask's edge comes whole only some of the time
-#define SCOUT_TESTER_SWEEP_VOTES  (3U)
+#define SCOUT_TESTER_SWEEP_VOTES   (3U)
 // Runs a step may take: one that finds no tag to time is tried again
-#define SCOUT_TESTER_SWEEP_TRIES  (8U)
+#define SCOUT_TESTER_SWEEP_TRIES   (8U)
 // Steps in a row with the reply cut: the sweep is past it for good, not on a stray miss
-#define SCOUT_TESTER_SWEEP_MISSES (2U)
-// 5 ms, as the PM3 script this port comes from waits: 50(7), 40(7), the SELECTs after the pause
-#define SCOUT_TESTER_FWT_LONG_FC  (5U * FURI_HAL_NFC_CARRIER_HZ / 1000U)
+#define SCOUT_TESTER_SWEEP_MISSES  (2U)
+// 5 ms, as the PM3 script Iron Logic's runs come from waits: 7-bit frames and the SELECTs after
+// the pause, Vizit's 40(7) too
+#define SCOUT_TESTER_FWT_LONG_FC   (5U * FURI_HAL_NFC_CARRIER_HZ / 1000U)
+// An Ultralight takes 4.1 ms to write a page: room for a slower clone
+#define SCOUT_TESTER_FWT_WRITE_FC  (10U * FURI_HAL_NFC_CARRIER_HZ / 1000U)
+// About 5 s, field cycles and SCOUT_TESTER_WAIT_MS included: for a tag moved mid-test to come back
+#define SCOUT_TESTER_RESTORE_TRIES (15U)
 
 // 3 + 3 + 4 bytes: every cascade level but the last gives up a byte to the cascade tag
 _Static_assert(
     SCOUT_TESTER_CASCADE_MAX * 3 + 1 <= SCOUT_TAG_UID_MAX,
     "uid[] too small for a triple UID");
+_Static_assert(SCOUT_TAG_PAGE_SIZE == MF_ULTRALIGHT_PAGE_SIZE, "a page is an Ultralight page");
+_Static_assert(
+    SCOUT_TAG_VERSION_BITS == (sizeof(MfUltralightVersion) + ISO14443_CRC_SIZE) * 8,
+    "GET_VERSION's answer");
+_Static_assert(
+    SCOUT_TAG_VERSION_VENDOR == offsetof(MfUltralightVersion, vendor_id),
+    "the version's vendor byte");
+_Static_assert(SCOUT_ACK == MF_ULTRALIGHT_CMD_ACK, "one ACK");
+_Static_assert(SCOUT_NAK_ARGUMENT == MF_ULTRALIGHT_CMD_NACK, "NAK 0");
+// Ultralight names no NAK 1: Classic's is the same parity or CRC error
+_Static_assert(SCOUT_NAK_CRC == MF_CLASSIC_CMD_NACK_TRANSFER_CRC_ERROR, "NAK 1");
+_Static_assert(SCOUT_NAK_AUTH == MF_ULTRALIGHT_CMD_AUTH_NAK, "NAK 4");
 
 typedef enum {
     ScoutTesterHeard,
@@ -50,10 +69,9 @@ struct ScoutTester {
     uint32_t tested;
 };
 
-static void scout_tester_set(ScoutTester* tester, ScoutTesterState state, uint32_t tested) {
+static void scout_tester_set(ScoutTester* tester, ScoutTesterState state) {
     furi_mutex_acquire(tester->mutex, FuriWaitForever);
     tester->state = state;
-    tester->tested = tested;
     furi_mutex_release(tester->mutex);
 }
 
@@ -128,11 +146,13 @@ static bool scout_tester_select(ScoutTester* tester, ScoutTagCard* card, uint8_t
     return false;
 }
 
-// The tag found at the start, not another one moved in
+// The tag found at the start, not another one moved in. The whole UID: tags from one batch may
+// share CL1, and the OTP check writes
 static bool scout_tester_reselect(ScoutTester* tester) {
+    const ScoutTagCard* card = &tester->test->card;
     ScoutTagCard now;
-    return scout_tester_select(tester, &now, 0, NULL) &&
-           !memcmp(now.cl1, tester->test->card.cl1, sizeof(now.cl1));
+    return scout_tester_select(tester, &now, 0, NULL) && now.uid_len == card->uid_len &&
+           !memcmp(now.uid, card->uid, now.uid_len);
 }
 
 static void scout_tester_short_frame(ScoutTester* tester, uint8_t cmd, ScoutTagFrame* frame) {
@@ -142,18 +162,140 @@ static void scout_tester_short_frame(ScoutTester* tester, uint8_t cmd, ScoutTagF
         frame, scout_poller_trx(tester->tx, tester->rx, SCOUT_TESTER_FWT_LONG_FC), tester->rx);
 }
 
-// EMU and Gen1: select, then the one 7-bit frame, so each filter is scored on its own
-static void scout_tester_short(ScoutTester* tester, uint8_t cmd, ScoutTagShortRun* run) {
+static ScoutTagReply
+    scout_tester_trx_crc(ScoutTester* tester, const uint8_t* bytes, size_t len, uint32_t fwt) {
+    bit_buffer_copy_bytes(tester->tx, bytes, len);
+    iso14443_crc_append(Iso14443CrcTypeA, tester->tx);
+    return scout_poller_trx(tester->tx, tester->rx, fwt);
+}
+
+// What a run sends to the selected tag; it keeps the reply that scores it
+typedef void (*ScoutTesterSend)(ScoutTester* tester, ScoutTagRun* run);
+
+// Iron Logic, right after the select: HALT's first byte alone
+static void scout_tester_send_emu(ScoutTester* tester, ScoutTagRun* run) {
+    scout_tester_short_frame(tester, MF_CLASSIC_CMD_HALT_MSB, &run->reply);
+}
+
+// Then 40(7), as the reader sends it: Zero answers it only after the 50
+static void scout_tester_send_il_gen1(ScoutTester* tester, ScoutTagRun* run) {
+    scout_tester_send_emu(tester, run);
+    scout_tester_short_frame(tester, SCOUT_CMD_GEN1, &run->reply);
+}
+
+// Vizit, as its reader's trace shows: HALT, then 40(7) to the halted tag
+static void scout_tester_send_halt_gen1(ScoutTester* tester, ScoutTagRun* run) {
+    static const uint8_t halt[] = {MF_CLASSIC_CMD_HALT_MSB, MF_CLASSIC_CMD_HALT_LSB};
+    scout_tester_trx_crc(tester, halt, sizeof(halt), SCOUT_POLLER_FWT_FC); // no answer to HALT
+    scout_tester_short_frame(tester, SCOUT_CMD_GEN1, &run->reply);
+}
+
+static void scout_tester_send_version(ScoutTester* tester, ScoutTagRun* run) {
+    static const uint8_t get_version[] = {MF_ULTRALIGHT_CMD_GET_VERSION};
+    ScoutTagReply reply =
+        scout_tester_trx_crc(tester, get_version, sizeof(get_version), SCOUT_POLLER_FWT_FC);
+    // A version with a bad CRC can't be read
+    if(reply == ScoutTagReplyData && bit_buffer_get_size(tester->rx) == SCOUT_TAG_VERSION_BITS &&
+       !iso14443_crc_check(Iso14443CrcTypeA, tester->rx)) {
+        reply = ScoutTagReplyError;
+    }
+    scout_tester_keep(&run->reply, reply, tester->rx);
+    // No version counts only from a tag still there. A tag still selected takes the first REQA as
+    // a command it didn't expect and goes idle without a word; the second REQA finds it
+    if(reply == ScoutTagReplyNone || reply == ScoutTagReplyError) {
+        run->selected = scout_tester_reqa(tester) || scout_tester_reqa(tester);
+    }
+}
+
+// One run on a fresh field: select the tag found at the start, then send
+static void scout_tester_run_once(ScoutTester* tester, ScoutTesterSend send, ScoutTagRun* run) {
     for(size_t i = 0; i < SCOUT_TESTER_SELECT_TRIES; i++) {
-        memset(run, 0, sizeof(ScoutTagShortRun));
+        memset(run, 0, sizeof(ScoutTagRun));
         if(scout_poller_field_on()) {
             run->selected = scout_tester_reselect(tester);
-            if(run->selected) scout_tester_short_frame(tester, cmd, &run->reply);
+            if(run->selected) send(tester, run);
             scout_poller_field_off(SCOUT_TESTER_OFF_MS);
         }
         run->hal_fail = scout_poller_failed();
         if(run->selected) break;
     }
+}
+
+static void scout_tester_runs(ScoutTester* tester, ScoutTesterSend send, ScoutTagRun* runs) {
+    for(size_t i = 0; i < SCOUT_TAG_RUNS && !tester->stop; i++) {
+        scout_tester_run_once(tester, send, &runs[i]);
+    }
+}
+
+// READ returns 4 pages and the CRC: the first is the one asked for
+static bool scout_tester_read_page(ScoutTester* tester, uint8_t* page) {
+    static const uint8_t read[] = {MF_ULTRALIGHT_CMD_READ_PAGE, SCOUT_OTP_PAGE};
+    if(scout_tester_trx_crc(tester, read, sizeof(read), SCOUT_POLLER_FWT_FC) !=
+           ScoutTagReplyData ||
+       bit_buffer_get_size_bytes(tester->rx) !=
+           sizeof(MfUltralightPageReadCommandData) + ISO14443_CRC_SIZE ||
+       !iso14443_crc_check(Iso14443CrcTypeA, tester->rx)) {
+        return false;
+    }
+    memcpy(page, bit_buffer_get_data(tester->rx), SCOUT_TAG_PAGE_SIZE);
+    return true;
+}
+
+static ScoutTagReply scout_tester_write_page(ScoutTester* tester, const uint8_t* page) {
+    uint8_t write[2 + SCOUT_TAG_PAGE_SIZE] = {MF_ULTRALIGHT_CMD_WRITE_PAGE, SCOUT_OTP_PAGE};
+    memcpy(&write[2], page, SCOUT_TAG_PAGE_SIZE);
+    return scout_tester_trx_crc(tester, write, sizeof(write), SCOUT_TESTER_FWT_WRITE_FC);
+}
+
+// On a fresh field: a tag that NAKed went idle, and only what reached its memory reads back
+static bool scout_tester_page_again(ScoutTester* tester, uint8_t* page) {
+    bool read = false;
+    if(scout_poller_field_on()) {
+        read = scout_tester_reselect(tester) && scout_tester_read_page(tester, page);
+        scout_poller_field_off(SCOUT_TESTER_OFF_MS);
+    }
+    return read;
+}
+
+// The old value back, as the reader writes it, until it reads back. Never stopped: a tag moved
+// mid-test may come back in time, and Back waits for it
+static void scout_tester_restore(ScoutTester* tester, ScoutTagOtpRun* otp) {
+    for(size_t i = 0; i < SCOUT_TESTER_RESTORE_TRIES && !otp->restored; i++) {
+        if(i) furi_delay_ms(SCOUT_TESTER_WAIT_MS);
+        if(!scout_poller_field_on()) continue;
+        const bool selected = scout_tester_reselect(tester);
+        if(selected) scout_tester_write_page(tester, otp->before);
+        scout_poller_field_off(SCOUT_TESTER_OFF_MS);
+        uint8_t now[SCOUT_TAG_PAGE_SIZE];
+        otp->restored = selected && scout_tester_page_again(tester, now) &&
+                        !memcmp(now, otp->before, sizeof(now));
+    }
+}
+
+// Vizit's OTP write test: page 3, 00 00 00 00 written to it, page 3 again, then the old value
+// back if it changed, or may have. Never stopped halfway: a cut here could leave it zeroed
+static void scout_tester_otp(ScoutTester* tester, ScoutTagOtpRun* otp) {
+    static const uint8_t zeros[SCOUT_TAG_PAGE_SIZE] = {0};
+    // Nothing is written before page 3 came, so a failed read can be tried again
+    for(size_t i = 0; i < SCOUT_TESTER_SELECT_TRIES && !otp->read; i++) {
+        memset(otp, 0, sizeof(ScoutTagOtpRun));
+        if(scout_poller_field_on()) {
+            otp->selected = scout_tester_reselect(tester);
+            otp->read = otp->selected && scout_tester_read_page(tester, otp->before);
+            if(otp->read) {
+                scout_tester_keep(&otp->write, scout_tester_write_page(tester, zeros), tester->rx);
+            }
+            scout_poller_field_off(SCOUT_TESTER_OFF_MS);
+        }
+        otp->hal_fail = scout_poller_failed();
+    }
+    // Zeros over zeros can't change: no read-back, no restore
+    if(!otp->read || scout_tag_page_zero(otp->before)) return;
+
+    for(size_t i = 0; i < SCOUT_TESTER_SELECT_TRIES && !otp->read_back; i++) {
+        otp->read_back = scout_tester_page_again(tester, otp->after);
+    }
+    if(scout_tag_otp_must_restore(otp)) scout_tester_restore(tester, otp);
 }
 
 // REQA until an ATQA, the lone pause, then SELECT CL1 with no anticollision
@@ -175,9 +317,8 @@ static void scout_tester_otp1(ScoutTester* tester, ScoutTagPauseRun* run) {
         if(scout_poller_field_on()) {
             run->selected = scout_tester_reselect(tester);
             if(run->selected) {
-                ScoutTagFrame ignored;
-                scout_tester_short_frame(tester, 0x50, &ignored);
-                scout_tester_short_frame(tester, 0x40, &ignored);
+                ScoutTagRun ignored;
+                scout_tester_send_il_gen1(tester, &ignored);
                 scout_tester_probe(tester, SCOUT_TESTER_READER_REQAS, run);
                 run->recover_atqa = scout_tester_reqa(tester);
                 scout_tester_keep(
@@ -301,7 +442,38 @@ static void scout_tester_probe_early(ScoutTester* tester, ScoutTagSweep* nt) {
     nt->hal_fail |= hal_fail;
 }
 
-static void scout_tester_log(const ScoutTagTest* test) {
+// An error when page 3 wasn't restored: the line keeps its old value and the tag's UID
+static void scout_tester_log_vizit(const ScoutTagTest* test) {
+    const ScoutTagScore gen1 = scout_tag_score(test, ScoutFilterGen1);
+    const ScoutTagScore version = scout_tag_score(test, ScoutFilterVersion);
+    const ScoutTagOtpRun* otp = &test->otp;
+    const ScoutTagRestore restore = scout_tag_otp_restore(otp);
+    char uid[SCOUT_TAG_UID_TEXT_MAX];
+    char before[SCOUT_TAG_PAGE_TEXT_MAX] = "unread";
+    char after[SCOUT_TAG_PAGE_TEXT_MAX] = "unread";
+    char write[16];
+    scout_tag_uid_format(&test->card, uid, sizeof(uid));
+    if(otp->read) scout_tag_page_format(otp->before, before, sizeof(before));
+    if(otp->read_back) scout_tag_page_format(otp->after, after, sizeof(after));
+    scout_tag_frame_format(&otp->write, write, sizeof(write));
+    furi_log_print_format(
+        restore == ScoutTagRestoreFailed ? FuriLogLevelError : FuriLogLevelInfo,
+        TAG,
+        "UID %s: Gen1 %u/%u, VER %u/%u, page 3 %s, write %s, then %s%s",
+        uid,
+        gen1.k,
+        gen1.n,
+        version.k,
+        version.n,
+        before,
+        write,
+        after,
+        restore == ScoutTagRestoreFailed ? ", NOT restored" :
+        restore == ScoutTagRestoreDone   ? ", restored" :
+                                           "");
+}
+
+static void scout_tester_log_iron_logic(const ScoutTagTest* test) {
     const ScoutTagScore emu = scout_tag_score(test, ScoutFilterIlEmu);
     const ScoutTagScore gen1 = scout_tag_score(test, ScoutFilterIlGen1);
     const ScoutTagScore otp1 = scout_tag_score(test, ScoutFilterIlOtp1);
@@ -329,48 +501,66 @@ static void scout_tester_log(const ScoutTagTest* test) {
         test->sak.answered ? "ok" : "no SAK");
 }
 
-// Filters in the reader's order, each marked tested once its runs are in
-static void scout_tester_run(ScoutTester* tester) {
+// Its runs are in: the screen may read its score
+static void scout_tester_tested(ScoutTester* tester, ScoutFilter filter) {
+    furi_mutex_acquire(tester->mutex, FuriWaitForever);
+    tester->tested |= SCOUT_FILTER_BIT(filter);
+    furi_mutex_release(tester->mutex);
+}
+
+// Filters in the reader's order
+static void scout_tester_run_vizit(ScoutTester* tester) {
     ScoutTagTest* test = tester->test;
-    uint32_t tested = 0;
-    scout_tester_set(tester, ScoutTesterTesting, tested);
-
-    for(size_t i = 0; i < SCOUT_TAG_RUNS && !tester->stop; i++) {
-        scout_tester_short(tester, 0x50, &test->emu[i]);
+    scout_tester_runs(tester, scout_tester_send_halt_gen1, test->halt_gen1);
+    scout_tester_tested(tester, ScoutFilterGen1);
+    scout_tester_runs(tester, scout_tester_send_version, test->version);
+    scout_tester_tested(tester, ScoutFilterVersion);
+    if(!tester->stop) {
+        scout_tester_otp(tester, &test->otp);
+        scout_tester_tested(tester, ScoutFilterOtp);
     }
-    tested |= SCOUT_FILTER_BIT(ScoutFilterIlEmu);
-    scout_tester_set(tester, ScoutTesterTesting, tested);
+    // Even when stopped: once page 3 was written, the log keeps its old value
+    if(!tester->stop || test->otp.read) scout_tester_log_vizit(test);
+}
 
-    for(size_t i = 0; i < SCOUT_TAG_RUNS && !tester->stop; i++) {
-        scout_tester_short(tester, 0x40, &test->gen1[i]);
-    }
-    tested |= SCOUT_FILTER_BIT(ScoutFilterIlGen1);
-    scout_tester_set(tester, ScoutTesterTesting, tested);
+static void scout_tester_run_iron_logic(ScoutTester* tester) {
+    ScoutTagTest* test = tester->test;
+    scout_tester_runs(tester, scout_tester_send_emu, test->emu);
+    scout_tester_tested(tester, ScoutFilterIlEmu);
+    scout_tester_runs(tester, scout_tester_send_il_gen1, test->il_gen1);
+    scout_tester_tested(tester, ScoutFilterIlGen1);
 
     for(size_t i = 0; i < SCOUT_TAG_RUNS && !tester->stop; i++) {
         scout_tester_otp1(tester, &test->otp1[i]);
         scout_tester_pause_only(tester, &test->pause[i]);
     }
-    tested |= SCOUT_FILTER_BIT(ScoutFilterIlOtp1);
-    scout_tester_set(tester, ScoutTesterTesting, tested);
+    scout_tester_tested(tester, ScoutFilterIlOtp1);
 
     scout_tester_sweep(tester, false, &test->nt);
     scout_tester_probe_early(tester, &test->nt);
+    scout_tester_tested(tester, ScoutFilterIlOtp2);
     // Detail shows the SAK's slot only next to a valid nT
     if(test->nt.answered && !test->nt.lost && !test->nt.hal_fail) {
         scout_tester_sweep(tester, true, &test->sak);
     }
-    tested |= SCOUT_FILTER_BIT(ScoutFilterIlOtp2);
-    if(tester->stop) return;
+    if(!tester->stop) scout_tester_log_iron_logic(test);
+}
 
-    scout_tester_log(test);
-    scout_tester_set(tester, ScoutTesterDone, tested);
+static void (*const scout_tester_readers[ScoutReaderCount])(ScoutTester* tester) = {
+    [ScoutReaderVizit] = scout_tester_run_vizit,
+    [ScoutReaderIronLogic] = scout_tester_run_iron_logic,
+};
+
+static void scout_tester_test(ScoutTester* tester) {
+    scout_tester_set(tester, ScoutTesterTesting);
+    scout_tester_readers[tester->test->reader](tester);
+    if(!tester->stop) scout_tester_set(tester, ScoutTesterDone);
 }
 
 static int32_t scout_tester_worker(void* context) {
     ScoutTester* tester = context;
     if(!scout_poller_acquire()) {
-        scout_tester_set(tester, ScoutTesterBusy, 0);
+        scout_tester_set(tester, ScoutTesterBusy);
         return 0;
     }
 
@@ -391,9 +581,9 @@ static int32_t scout_tester_worker(void* context) {
         if(!found) furi_delay_ms(SCOUT_TESTER_WAIT_MS);
     }
     if(found) {
-        scout_tester_run(tester);
+        scout_tester_test(tester);
     } else if(!field) {
-        scout_tester_set(tester, ScoutTesterError, 0);
+        scout_tester_set(tester, ScoutTesterError);
     }
 
     scout_poller_release();
@@ -415,6 +605,12 @@ ScoutTester* scout_tester_alloc(void) {
     return tester;
 }
 
+// Between two runs; Vizit's OTP write test and its restore run to the end first
+static void scout_tester_stop(ScoutTester* tester) {
+    scout_tester_cancel(tester);
+    furi_thread_join(tester->thread);
+}
+
 void scout_tester_free(ScoutTester* tester) {
     furi_check(tester);
     scout_tester_stop(tester);
@@ -425,21 +621,28 @@ void scout_tester_free(ScoutTester* tester) {
     free(tester);
 }
 
-void scout_tester_start(ScoutTester* tester, ScoutTagTest* test) {
+void scout_tester_start(ScoutTester* tester, ScoutTagTest* test, ScoutReader reader) {
     furi_check(tester);
     furi_check(test);
+    furi_check(reader < ScoutReaderCount && scout_tester_readers[reader]);
     scout_tester_stop(tester);
     memset(test, 0, sizeof(ScoutTagTest));
+    test->reader = reader;
     tester->test = test;
     tester->stop = false;
-    scout_tester_set(tester, ScoutTesterWaiting, 0);
+    tester->tested = 0;
+    scout_tester_set(tester, ScoutTesterWaiting);
     furi_thread_start(tester->thread);
 }
 
-void scout_tester_stop(ScoutTester* tester) {
+void scout_tester_cancel(ScoutTester* tester) {
     furi_check(tester);
     tester->stop = true;
-    furi_thread_join(tester->thread);
+}
+
+bool scout_tester_running(ScoutTester* tester) {
+    furi_check(tester);
+    return furi_thread_get_state(tester->thread) != FuriThreadStateStopped;
 }
 
 ScoutTesterState scout_tester_state(ScoutTester* tester, uint32_t* tested) {

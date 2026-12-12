@@ -12,11 +12,11 @@ typedef struct {
     const char* chip; /**< Short name for the scan screen chips. */
     const char* name;
     const char* text; /**< What the reader does and who fails it. */
-    const char* test_text; /**< What Test tag sends for it, NULL if it doesn't test it. */
+    const char* test_text; /**< What Test tag sends for it. Every filter has one. */
 } ScoutFilterInfo;
 
 typedef struct {
-    const char* name; /**< Folder in the guide, row in Scan reader. */
+    const char* name; /**< Folder in the guide, row in Scan reader and Test tag. */
     const char* tags_text; /**< The guide's "Which tag?" page. */
     /** What a "*" on a tag means: filters the reader has that the app can't detect yet. NULL if
      *  none of its tags is starred. 3 lines at most after the page's "* ", to stay on its first

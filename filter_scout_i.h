@@ -41,7 +41,21 @@ _Static_assert(FilterScoutPageAbout < FILTER_SCOUT_PAGE_WITH_SCAN, "pages stay b
  *  for the tags that behave like the one tested. */
 #define FILTER_SCOUT_PAGE_TAG   (0x400U)
 
+/** Start scene state: the row picked, in menu order. Readers reads it to tell Scan reader from
+ *  Test tag. */
+typedef enum {
+    FilterScoutStartScan,
+    FilterScoutStartAdvanced,
+    FilterScoutStartTest,
+    FilterScoutStartGuide,
+    FilterScoutStartAbout,
+    FilterScoutStartCount,
+} FilterScoutStartRow;
+
 #define FILTER_SCOUT_NFC_BUSY "NFC is busy. Close\nother NFC apps or CLI."
+
+/** Test tag couldn't put Vizit's page 3 back: the tag needs it. */
+#define FILTER_SCOUT_UNRESTORED "Page 3 NOT restored"
 
 typedef struct {
     Gui* gui;
@@ -59,7 +73,9 @@ typedef struct {
     FuriString* text; // Detail page text, built here and copied into the view
 
     ScoutRules rules; // the running or last scan
-    ScoutTagTest tag; // Test tag's last tag: see scout_tester_start() for who may read it
+    // Test tag's last tag: see scout_tester_start() for who may read it. Results and Detail take
+    // its reader; Again takes the Readers scene state
+    ScoutTagTest tag;
     uint32_t last_command_tick;
     bool scan_done; // the reader is done: emulation stopped, the screen waits for OK
     uint8_t phase;

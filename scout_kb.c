@@ -39,24 +39,38 @@ const ScoutFilterInfo scout_kb_filters[ScoutFilterCount] = {
                     "backdoor, and waits for an answer. A genuine tag never answers it.\n"
                     "It targets the first blanks, UL-0116 and UL-0416, written through the "
                     "backdoor.",
+            .test_text = "The app selects the tag, sends HALT, then 40 in 7 bits, as the reader "
+                         "does. A genuine tag stays silent. A Gen1 tag answers with an ACK, and "
+                         "the reader rejects it.",
         },
     [ScoutFilterVersion] =
         {
             .chip = "VER",
             .name = "Version check",
             .text = "The reader asks the tag for its version (GET_VERSION, 60) and compares the "
-                    "vendor byte of the answer with the first byte of the UID.\n"
-                    "On Vizit keys both are 34 (Micron). A stock UL21 answers 04 (NXP), "
-                    "so the reader rejects it.",
+                    "vendor byte of the answer with the first byte of the UID. It also takes "
+                    "34 from a UID that starts with 04 (NXP).\n"
+                    "On Vizit keys both are 34 (Mikron). A stock UL21 answers 04 (NXP), "
+                    "so with a key's UID the reader rejects it.",
+            .test_text = "The app sends GET_VERSION (60), as the reader does, and checks the "
+                         "vendor byte against the tag's UID as it is now: the same byte, or 34 "
+                         "from a UID that starts with 04. A copy carries the key's UID, which "
+                         "starts with 34, so it must answer 34. No version at all, and the "
+                         "reader rejects the tag.",
         },
     [ScoutFilterOtp] =
         {
             .chip = "OTP",
             .name = "OTP write test",
             .text = "The reader writes 00 00 00 00 to page 3 (OTP) and reads it back.\n"
-                    "A real Ultralight EV1 refuses the write, so the page keeps its value. If "
-                    "the value changed, the tag is a clone: the reader writes the old value back "
-                    "and rejects the tag. ULtra fails this test.",
+                    "A genuine EV1 never clears OTP bits: it ORs the write in, or sends a NAK "
+                    "once page 3 is locked. If the value changed, the tag is a clone: the reader "
+                    "writes the old value back and rejects the tag. ULtra fails this test.",
+            .test_text = "The app reads page 3 and writes 00 00 00 00 to it, as the reader does, "
+                         "then reads it again on a fresh field, where a tag that sent a NAK "
+                         "answers again. A genuine key refuses the write. If the page changed, "
+                         "the tag is caught. If it changed, or may have, the app writes the old "
+                         "value back and checks it, for up to about 5 s.",
         },
     [ScoutFilterIlEmu] =
         {
@@ -79,9 +93,9 @@ const ScoutFilterInfo scout_kb_filters[ScoutFilterCount] = {
                     "backdoor. A genuine card stays silent.\n"
                     "A Gen1 magic tag, like Zero, answers with an ACK, and the reader never "
                     "authenticates.",
-            .test_text = "The app selects the tag and sends 40 in 7 bits, the wake-up of the "
-                         "Gen1 backdoor. A genuine card stays silent. A Gen1 tag, like Zero, "
-                         "answers with an ACK, and the reader never authenticates.",
+            .test_text = "The app selects the tag and sends 50, then 40 in 7 bits, as the "
+                         "reader does. A genuine card stays silent. A Gen1 tag, like Zero, "
+                         "answers the 40 with an ACK, and the reader never authenticates.",
         },
     [ScoutFilterIlOtp1] =
         {
@@ -208,8 +222,10 @@ const char* const scout_kb_about_text =
     "Ultralight dumps: Vizit readers.\n"
     "Classic dumps: Iron Logic readers.\n"
     "The dump file is never changed.\n\n"
-    "Test tag runs Iron Logic's filters on a tag and shows which ones catch it. It never "
-    "writes to the tag, and sends AUTH only to time the nonce.\n\n"
+    "Test tag runs a reader's filters on a tag and shows which ones catch it. Like the reader, "
+    "Vizit's OTP write test writes zeros to page 3 and puts the old value back if it changed, or "
+    "may have; nothing else is written. "
+    "Iron Logic's OTP 2 sends AUTH only to time the nonce.\n\n"
     "by mishamyte";
 
 bool scout_kb_blank_fits(const ScoutBlank* blank, ScoutReader reader, uint32_t found) {
