@@ -11,13 +11,19 @@ Two reader families:
 **Scan reader** emulates a key that ships with the app. **Advanced scan** emulates a dump of your
 own, and its tag type picks the family: Ultralight for Vizit, Classic for Iron Logic.
 
+**Test tag** works the other way round: hold a MIFARE Classic tag to the Flipper's back, and the
+app runs Iron Logic's filters on it the way the reader does, then shows which ones catch it (see
+[Test tag](#test-tag)).
+
 | Start | Scanning a reader |
 |:---:|:---:|
-| ![Start screen: Scan reader, Advanced scan and Filter guide](screenshots/start.png) | ![Scan screen: an Iron Logic reader is done, all four checks seen; Left scans again, OK opens the results](screenshots/scan.png) |
+| ![Start screen: Scan reader, Advanced scan and Test tag](screenshots/start.png) | ![Scan screen: an Iron Logic reader is done, all four checks seen; Left scans again, OK opens the results](screenshots/scan.png) |
 | **What it checks** | **One check in detail (OK)** |
 | ![Results: Gen1 and OTP 1 seen twice, OTP 2 once, in 9 polls, 5 of them full; Left scans again, Right opens the tags](screenshots/results.png) | ![OTP 2: seen once in 9 polls, then how the reader times the card's nonce](screenshots/otp2.png) |
 | **Tags that fit (Right)** | **A tag in detail (OK)** |
 | ![Tags: MF-3 with a star, then MF-3.2, MF-4 and more below; the footer lists the checks EMU, Gen1, OTP1, OTP2 and an unknown command](screenshots/tags.png) | ![MF-3 (CUID): may not pass the reader's MF3 filter, which the app can't detect yet](screenshots/tag.png) |
+| **Testing a tag** | **Its results (OK)** |
+| ![Test tag done on an OTP 2.0: only the OTP2 chip is filled (UID hidden)](screenshots/test.png) | ![Test tag results: Gen1 and OTP 1 pass, OTP 2 caught in slot +0; footer Caught: OTP2 (UID hidden)](screenshots/test_results.png) |
 
 ## What it detects
 
@@ -93,18 +99,18 @@ None of them answers the Gen1 backdoor: each later filter was added against blan
 got past it.
 
 Magic tags used to get past Iron Logic readers. Tags shows the short name; a tag's page and the
-"Which tag?" page show the full one:
+"Which tag?" page show the full one. ✅ passes, ❌ fails, ❓ unknown:
 
 | Tag | Emulator | Gen1 | OTP 1 | OTP 2 | MF3 |
 |---|---|---|---|---|---|
-| Zero (Gen1) | passes | fails | passes | passes | ? |
-| OTP (FUID) | passes | passes | fails | passes | ? |
-| MF-8 (CUID) | passes | passes | fails | passes | ? |
-| OTP 2.0 | passes | passes | passes | fails | ? |
-| MF-3 (CUID) | passes | passes | passes | passes | ? |
-| MF-3.2 (CUID static nonce) | passes | passes | passes | passes | passes |
-| MF-4 | passes | passes | passes | passes | passes |
-| Gen4 | passes | passes | passes | passes | passes |
+| Zero (Gen1) | ✅ | ❌ | ✅ | ✅ | ❓ |
+| OTP (FUID) | ✅ | ✅ | ❌ | ✅ | ❓ |
+| MF-8 (CUID) | ✅ | ✅ | ❌ | ✅ | ❓ |
+| OTP 2.0 | ✅ | ✅ | ✅ | ❌ | ❓ |
+| MF-3 (CUID) | ✅ | ✅ | ✅ | ✅ | ❓ |
+| MF-3.2 (CUID static nonce) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| MF-4 | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Gen4 | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 Iron Logic readers also have an MF3 filter this app can't detect yet. Tags marks with `*` a tag
 that may not work if the reader runs it. OK on a tag opens its page: its full name, what its `*`
@@ -134,6 +140,51 @@ changes it.
 
 The **Filter guide** on the start screen has the same articles without scanning, one folder per
 reader family.
+
+## Test tag
+
+Test tag plays the reader: the Flipper polls the tag on its back and sends what an Iron Logic
+reader sends for each filter. Emulator, Gen1 and OTP 1 run 3 times each, on a fresh field each
+time; OTP 2 times the nonce over many fields. The app never writes to the tag and never completes
+an authentication: it sends `AUTH` only to time the nonce, then turns the field off.
+
+| Filter | What the app sends | Caught when the tag |
+|---|---|---|
+| **Emulator** | select, then `50` in 7 bits | answers, e.g. with a NAK |
+| **Gen1** | select, then `40` in 7 bits | answers, e.g. a Gen1 tag's ACK |
+| **OTP 1** | the reader's flow: select, `50` and `40` in 7 bits, `REQA`, one RF pause, a `SELECT` with no anticollision, then `REQA` and `SELECT` again | doesn't answer the `REQA`, answers the `SELECT` after the pause, or doesn't send a valid SAK to the next poll |
+| **OTP 2** | select, then `AUTH` | sends its nonce before slot +1, even once |
+
+1. Pick **Test tag** on the start screen.
+2. Hold the tag to the Flipper's back. Once it finds the tag, the UID goes to the top right and
+   the chips settle one by one: filled for a filter that caught the tag in any run, empty for one
+   it passed, `?` while unknown. The test takes a few seconds; keep the tag still.
+3. At **DONE**, **OK** opens the results: a row per filter, then **Looks like**, the tags this
+   app knows that pass and fail the same filters. OK on a row opens what the tag answered, then
+   what the app sent. **Left** tests again.
+
+A filter is `caught 1/3` (or `2/3`, `1/2`) when the tag failed only some of the runs that
+counted: the reader may let it in only sometimes. A run counts only when the app selected the tag
+first and the NFC chip never failed, and a filter needs 2 such runs: with fewer it shows `?`.
+
+**OTP 2** times the tag's nonce. After each `AUTH` the app keeps its receiver deaf a little
+longer, 64 carrier cycles (half a slot) a step, until the nonce comes out cut: the last step that
+still hears it whole dates it, by the majority of a few fields. Then it listens from slot +1 on,
+20 times: the nonce must come whole every time. An OTP 2.0's nonce jitters: it usually comes
+before +1, but not always, and the reader marks a tag the first time it sees an early one. A tag
+that leaves mid-test, or sends no nonce, shows `?`.
+
+![OTP 2 page: nT in slot +0, so it is caught; the last mask steps heard, nT 15 and SAK 15](screenshots/test_otp2.png)
+
+The OTP 2 page also shows the SAK's slot, which ISO 14443-A sets at +0 for every tag, as a
+check of the timing.
+
+Under OTP 1, **Pause alone** sends `REQA`, the pause and the `SELECT` on a fresh field, with no
+select, `50` or `40` before them. A tag that passes OTP 1 but answers there keys on what comes
+before the pause, likely the `50`, as the Chameleon Ultra's fix does. It doesn't change the
+result.
+
+The MF3 filter can't be tested yet: Looks like marks with `*` the tags it may stop.
 
 ## When there is no advice
 
@@ -170,6 +221,13 @@ a reader talks, and a full queue, or a frame taken off the pins that makes no se
 lost frame and says so instead of hiding a check. The app checks
 the free heap before it starts emulating and refuses with a message rather than running out.
 
+Test tag drives the NFC chip itself, one frame at a time on the NFC HAL, from a thread of its own:
+the firmware's poller leaves no way to act between two frames. The chip builds every frame, so it
+can't send a pause on its own: for OTP 1's pause the app switches it to transparent mode, where
+the SPI MOSI line drives its modulator, and holds MOSI high for one Miller pause (2.36 us) with
+interrupts off. For OTP 2 it sets the chip's mask receive timer, which keeps the receiver deaf
+for a set time after each frame it sends.
+
 ## Requirements
 
 Unleashed firmware with API 88.32 or newer: the NFC trace callback the app relies on arrived
@@ -186,12 +244,17 @@ there.
 ufbt
 ```
 
-The filter rules are plain C and have host tests, run on a PC from the repository root:
+The filter rules and Test tag's scores are plain C and have host tests, run on a PC from the
+repository root:
 
 ```
 clang -std=c11 -Wall -Wextra -Werror -fstrict-flex-arrays=3 -fsanitize=array-bounds \
     -fsanitize-trap=array-bounds -I. test/test_rules.c scout_rules.c scout_kb.c -o test_rules
 ./test_rules
+clang -std=c11 -Wall -Wextra -Werror -fstrict-flex-arrays=3 -fsanitize=array-bounds \
+    -fsanitize-trap=array-bounds -I. test/test_tag.c scout_tag.c scout_rules.c scout_kb.c \
+    -o test_tag
+./test_tag
 ```
 
 The Vizit test frames are byte-for-byte copies of Proxmark3 sniffs of a Vizit reader; the Iron

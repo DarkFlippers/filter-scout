@@ -12,6 +12,7 @@ typedef struct {
     const char* chip; /**< Short name for the scan screen chips. */
     const char* name;
     const char* text; /**< What the reader does and who fails it. */
+    const char* test_text; /**< What Test tag sends for it, NULL if it doesn't test it. */
 } ScoutFilterInfo;
 
 typedef struct {
@@ -45,6 +46,7 @@ extern const ScoutBlank scout_kb_blanks[];
 extern const size_t scout_kb_blanks_count;
 
 extern const char* const scout_kb_other_text;
+extern const char* const scout_kb_like_text;
 extern const char* const scout_kb_about_text;
 
 /** @return whether the blank is for this reader and passes every filter in found. */
@@ -53,6 +55,17 @@ bool scout_kb_blank_fits(const ScoutBlank* blank, ScoutReader reader, uint32_t f
 /** @return the index in scout_kb_blanks of the nth blank (from 0) that fits, as Tags lists
  *  them, or scout_kb_blanks_count past the last. */
 size_t scout_kb_nth_fitting(ScoutReader reader, uint32_t found, size_t n);
+
+/** @return whether the blank is for this reader, passes every filter in passed and fails every
+ *  one in caught: a tag that did so may be one. */
+bool scout_kb_blank_behaves(
+    const ScoutBlank* blank,
+    ScoutReader reader,
+    uint32_t passed,
+    uint32_t caught);
+
+/** @return how many blanks scout_kb_blank_behaves() takes. */
+size_t scout_kb_count_behaving(ScoutReader reader, uint32_t passed, uint32_t caught);
 
 #ifdef __cplusplus
 }
