@@ -67,6 +67,9 @@ const ScoutFilterInfo scout_kb_filters[ScoutFilterCount] = {
                     "An emulator that answers what it does not know with a NAK gives itself "
                     "away, and the reader never authenticates. Flipper's Classic emulation did, "
                     "before Unleashed unlshd-096.",
+            .test_text = "The app selects the tag and sends 50 in 7 bits, as the reader does. A "
+                         "genuine card stays silent. Any answer, like a NAK, and the reader "
+                         "never authenticates.",
         },
     [ScoutFilterIlGen1] =
         {
@@ -76,6 +79,9 @@ const ScoutFilterInfo scout_kb_filters[ScoutFilterCount] = {
                     "backdoor. A genuine card stays silent.\n"
                     "A Gen1 magic tag, like Zero, answers with an ACK, and the reader never "
                     "authenticates.",
+            .test_text = "The app selects the tag and sends 40 in 7 bits, the wake-up of the "
+                         "Gen1 backdoor. A genuine card stays silent. A Gen1 tag, like Zero, "
+                         "answers with an ACK, and the reader never authenticates.",
         },
     [ScoutFilterIlOtp1] =
         {
@@ -89,6 +95,14 @@ const ScoutFilterInfo scout_kb_filters[ScoutFilterCount] = {
                     "A card that answers gets a fake AUTH and is never accepted.\n"
                     "The pause never reaches the emulation: the app spots it by the time it adds "
                     "before the SELECT. Without it the REQA shows under Other commands, as 26(7).",
+            .test_text = "The app runs the reader's flow: select, 50 and 40 in 7 bits, REQA, one "
+                         "RF pause, then a SELECT with no anticollision. A genuine card goes "
+                         "back to idle at the pause and ignores that SELECT, then answers the "
+                         "reader's next REQA and SELECT. OTP (FUID) and MF-8 (CUID) answer the "
+                         "SELECT.\n"
+                         "Pause alone: REQA, the pause and the SELECT on a fresh field, with no "
+                         "select, 50 or 40 first. For information: a tag that passes OTP 1 but "
+                         "answers here keys on what comes before the pause, likely the 50.",
         },
     [ScoutFilterIlOtp2] =
         {
@@ -103,6 +117,15 @@ const ScoutFilterInfo scout_kb_filters[ScoutFilterCount] = {
                     "The app answers in the earliest slot and spots the AUTH to sector 2. \"no\" "
                     "takes a whole pass on the dump's keys: use Advanced scan with your card's "
                     "dump.",
+            .test_text = "A tag answers AUTH with its nonce, nT, in one of a set of time slots, "
+                         "9.4 us apart. The reader rejects an nT in the earliest one ISO "
+                         "14443-A allows, +0, or sooner.\n"
+                         "After each AUTH, on a fresh field each time, the app keeps its "
+                         "receiver deaf a little longer, until the nT comes out cut: the last "
+                         "step that still hears it whole dates it. Then it listens from +1 on, "
+                         "20 times: the nT must come whole every time, as the reader marks a tag "
+                         "the first time its nT comes early. The SAK, which ISO sets at +0 for "
+                         "every tag, is timed the same way, for information.",
         },
 };
 
@@ -175,16 +198,38 @@ const char* const scout_kb_other_text =
     "version for Vizit, select, HALT and AUTH for Iron Logic. A filter this app does not know yet "
     "would show up here.";
 
+const char* const scout_kb_like_text =
+    "Tags that pass and fail the same filters as this one. Only the filters it passed or "
+    "failed in every run count: a ? or a caught 1/3 leaves the filter out.";
+
 const char* const scout_kb_about_text =
     "Emulates a key from a .nfc dump and shows which anti-clone filters the reader runs on it, "
     "then the tags that pass them.\n\n"
     "Ultralight dumps: Vizit readers.\n"
     "Classic dumps: Iron Logic readers.\n"
     "The dump file is never changed.\n\n"
+    "Test tag runs Iron Logic's filters on a tag and shows which ones catch it. It never "
+    "writes to the tag, and sends AUTH only to time the nonce.\n\n"
     "by mishamyte";
 
 bool scout_kb_blank_fits(const ScoutBlank* blank, ScoutReader reader, uint32_t found) {
     return blank->reader == reader && (found & ~blank->passes) == 0;
+}
+
+bool scout_kb_blank_behaves(
+    const ScoutBlank* blank,
+    ScoutReader reader,
+    uint32_t passed,
+    uint32_t caught) {
+    return scout_kb_blank_fits(blank, reader, passed) && (caught & blank->passes) == 0;
+}
+
+size_t scout_kb_count_behaving(ScoutReader reader, uint32_t passed, uint32_t caught) {
+    size_t count = 0;
+    for(size_t i = 0; i < scout_kb_blanks_count; i++) {
+        count += scout_kb_blank_behaves(&scout_kb_blanks[i], reader, passed, caught);
+    }
+    return count;
 }
 
 size_t scout_kb_nth_fitting(ScoutReader reader, uint32_t found, size_t n) {

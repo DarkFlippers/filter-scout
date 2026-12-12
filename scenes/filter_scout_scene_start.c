@@ -6,6 +6,7 @@
 enum {
     StartRowScan,
     StartRowAdvanced,
+    StartRowTest,
     StartRowGuide,
     StartRowAbout,
 };
@@ -25,6 +26,7 @@ void filter_scout_scene_start_on_enter(void* context) {
     scout_menu_reset(app->menu, "Filter Scout", NULL, NULL);
     scout_menu_add(app->menu, ScoutGlyphScan, "Scan reader", "");
     scout_menu_add(app->menu, ScoutGlyphFolder, "Advanced scan", "");
+    scout_menu_add(app->menu, ScoutGlyphTag, "Test tag", "");
     scout_menu_add(app->menu, ScoutGlyphGuide, "Filter guide", "");
     scout_menu_add(app->menu, ScoutGlyphInfo, "About", "");
     scout_menu_set_selected(
@@ -45,6 +47,9 @@ bool filter_scout_scene_start_on_event(void* context, SceneManagerEvent event) {
         if(filter_scout_scene_start_pick_and_start(app)) {
             scene_manager_next_scene(app->scene_manager, FilterScoutSceneScan);
         }
+        return true;
+    case StartRowTest:
+        scene_manager_next_scene(app->scene_manager, FilterScoutSceneTagTest);
         return true;
     case StartRowGuide:
         scene_manager_next_scene(app->scene_manager, FilterScoutSceneGuide);

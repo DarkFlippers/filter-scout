@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4
+
+- **Test tag**, on the start screen: hold a MIFARE Classic tag to the Flipper's back, and the app runs Iron Logic's filters on it the way the reader does, then shows which ones catch it. It replaces the IL Check app, with its checks split per filter: Emulator (`50` in 7 bits after the select), Gen1 (`40` in 7 bits), OTP 1 (the reader's flow with the RF pause, then its next poll) and OTP 2, which is new
+- OTP 2 times the tag's nonce after `AUTH`: the app keeps its receiver deaf a little longer after each `AUTH`, half a slot a step, until the nonce comes out cut, then checks 20 times that it never comes before slot +1. A nonce before +1, even once, is caught: an OTP 2.0's jitters, and the reader marks a tag the first time. OTP 2's page shows the tag's slot and its SAK's
+- Emulator, Gen1 and OTP 1 run 3 times each, on a fresh field each time: `caught 1/3` when the tag failed only some of the runs that counted, `?` with fewer than 2. OK on a filter opens what the tag answered; **Looks like** lists the known tags that pass and fail the same filters. **Left** tests again
+- Test tag never writes to the tag and never completes an authentication: it sends `AUTH` only to time the nonce
+- README: screenshots of Test tag; the start screen shows it
+- README: the tag table marks passes, fails and unknowns with ✅, ❌ and ❓
+
 ## 1.3
 
 - Iron Logic's OTP 2: the reader times the card's nonce after its first `AUTH` and rejects one in the earliest slot ISO 14443-A allows (+0), as OTP 2.0 sends it; it then marks the card in sector 2. For Classic dumps the app now runs its own emulation, which takes the reader's frame off the NFC chip's pins after each select and answers its `AUTH` at +0, and counts OTP 2 when the reader authenticates to sector 2
