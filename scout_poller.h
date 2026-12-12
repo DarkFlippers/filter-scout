@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-/** 1 ms: REQA and the select steps. */
+/** 1 ms: REQA, the select steps and every Ultralight command but WRITE. */
 #define SCOUT_POLLER_FWT_FC (FURI_HAL_NFC_CARRIER_HZ / 1000U)
 
 /** One Miller pause: 32/fc, 2.36 us. */

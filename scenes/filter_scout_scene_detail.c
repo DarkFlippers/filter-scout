@@ -103,6 +103,9 @@ static void filter_scout_scene_detail_blank(FilterScoutApp* app, const ScoutBlan
     if(fails) furi_string_cat_str(app->text, " (not run here)");
 }
 
+#define FILTER_SCOUT_TAG_NFC_FAILED "This tag: unknown, NFC failed. Test again.\n"
+#define FILTER_SCOUT_TAG_LEFT       "This tag: unknown, it left mid-test. Test again.\n"
+
 static void filter_scout_scene_detail_too_few(FilterScoutApp* app, const ScoutTagScore* score) {
     furi_string_printf(
         app->text,
@@ -111,11 +114,13 @@ static void filter_scout_scene_detail_too_few(FilterScoutApp* app, const ScoutTa
         SCOUT_TAG_RUNS);
 }
 
-// "an ACK (A)", "a NAK (4)", "a broken frame", or the bytes
+// "an ACK (A)", "a NAK (4)", "a broken frame", "no answer", or the bytes
 static void filter_scout_scene_detail_frame(const ScoutTagFrame* frame, char* out, size_t size) {
-    if(frame->reply == ScoutTagReplyData && frame->bits == 4) {
-        const bool ack = frame->data[0] == 0x0A;
-        snprintf(out, size, "%s (%X)", ack ? "an ACK" : "a NAK", frame->data[0]);
+    if(frame->reply == ScoutTagReplyNone) {
+        strlcpy(out, "no answer", size);
+    } else if(scout_tag_frame_nibble(frame)) {
+        snprintf(
+            out, size, "%s (%X)", scout_tag_frame_ack(frame) ? "an ACK" : "a NAK", frame->data[0]);
     } else if(frame->reply == ScoutTagReplyError) {
         strlcpy(out, "a broken frame", size);
     } else {
@@ -123,9 +128,21 @@ static void filter_scout_scene_detail_frame(const ScoutTagFrame* frame, char* ou
     }
 }
 
+static void filter_scout_scene_detail_caught(
+    FilterScoutApp* app,
+    const ScoutTagScore* score,
+    const char* why) {
+    furi_string_printf(
+        app->text,
+        "This tag: caught in %u of %u runs, first: %s.\n",
+        score->n - score->k,
+        score->n,
+        why);
+}
+
 static void filter_scout_scene_detail_tag_short(
     FilterScoutApp* app,
-    const ScoutTagShortRun* runs,
+    const ScoutTagRun* runs,
     const ScoutTagScore* score) {
     if(score->outcome == ScoutTagUnknown) {
         filter_scout_scene_detail_too_few(app, score);
@@ -140,6 +157,113 @@ static void filter_scout_scene_detail_tag_short(
             score->n - score->k,
             score->n,
             frame);
+    }
+}
+
+static void
+    filter_scout_scene_detail_tag_version(FilterScoutApp* app, const ScoutTagScore* score) {
+    const uint8_t uid0 = app->tag.card.uid[0];
+    if(score->outcome == ScoutTagUnknown) {
+        filter_scout_scene_detail_too_few(app, score);
+    } else if(score->k == score->n) {
+        const uint8_t vendor =
+            app->tag.version[score->first_pass].reply.data[SCOUT_TAG_VERSION_VENDOR];
+        furi_string_printf(
+            app->text,
+            "This tag: vendor %02X, UID starts with %02X: passes in all %u runs.\n",
+            vendor,
+            uid0,
+            score->n);
+        // A copy carries the key's UID
+        if(!scout_rules_vendor_ok(SCOUT_VENDOR_MIKRON, vendor)) {
+            furi_string_cat_str(
+                app->text, "A copy with a Vizit key's UID (34...) fails: it must answer 34.\n");
+        }
+    } else {
+        const ScoutTagFrame* reply = &app->tag.version[score->first_fail].reply;
+        char why[40];
+        if(scout_tag_has_version(reply)) {
+            snprintf(
+                why,
+                sizeof(why),
+                "vendor %02X, UID starts with %02X",
+                reply->data[SCOUT_TAG_VERSION_VENDOR],
+                uid0);
+        } else {
+            char frame[16];
+            filter_scout_scene_detail_frame(reply, frame, sizeof(frame));
+            snprintf(why, sizeof(why), "no version, %s", frame);
+        }
+        filter_scout_scene_detail_caught(app, score, why);
+    }
+}
+
+// Page 3 before and after, then whether its old value went back: the one thing to act on
+static void filter_scout_scene_detail_tag_otp(FilterScoutApp* app) {
+    const ScoutTagOtpRun* otp = &app->tag.otp;
+    char before[SCOUT_TAG_PAGE_TEXT_MAX];
+    char after[SCOUT_TAG_PAGE_TEXT_MAX];
+    char write[16];
+    scout_tag_page_format(otp->before, before, sizeof(before));
+    scout_tag_page_format(otp->after, after, sizeof(after));
+    filter_scout_scene_detail_frame(&otp->write, write, sizeof(write));
+    switch(scout_tag_otp_verdict(otp)) {
+    case ScoutTagOtpNotRead:
+        furi_string_set_str(
+            app->text,
+            otp->hal_fail  ? FILTER_SCOUT_TAG_NFC_FAILED :
+            !otp->selected ? FILTER_SCOUT_TAG_LEFT :
+                             "This tag: unknown. It sent no page 3: is it an Ultralight?\n");
+        break;
+    case ScoutTagOtpChanged:
+        furi_string_printf(
+            app->text,
+            "This tag: the write got %s, and page 3 went from %s to %s, so it is caught.\n",
+            write,
+            before,
+            after);
+        break;
+    case ScoutTagOtpZero:
+        furi_string_printf(
+            app->text,
+            "This tag: unknown. Its page 3 is 00 00 00 00, which the zero write can't change; "
+            "the write got %s. Write a key to it and test again.\n",
+            write);
+        break;
+    case ScoutTagOtpNoReadBack:
+        furi_string_printf(
+            app->text,
+            "This tag: unknown. Page 3 was %s, the write got %s, then page 3 couldn't be read "
+            "again. Test again.\n",
+            before,
+            write);
+        break;
+    case ScoutTagOtpNoAnswer:
+        if(otp->hal_fail) {
+            furi_string_set_str(app->text, FILTER_SCOUT_TAG_NFC_FAILED);
+        } else {
+            furi_string_printf(
+                app->text,
+                "This tag: unknown. Page 3 kept %s, but the write got %s, which doesn't show "
+                "the tag acted on it. Test again.\n",
+                before,
+                write);
+        }
+        break;
+    case ScoutTagOtpKept:
+        furi_string_printf(
+            app->text,
+            "This tag: the write got %s, and page 3 kept %s, so it passes.\n",
+            write,
+            before);
+        break;
+    }
+    const ScoutTagRestore restore = scout_tag_otp_restore(otp);
+    if(restore == ScoutTagRestoreFailed) {
+        furi_string_cat_printf(
+            app->text, FILTER_SCOUT_UNRESTORED ": it was %s. Write it back.\n", before);
+    } else if(restore == ScoutTagRestoreDone) {
+        furi_string_cat_printf(app->text, "The app wrote %s back.\n", before);
     }
 }
 
@@ -170,12 +294,7 @@ static void filter_scout_scene_detail_tag_otp1(FilterScoutApp* app, const ScoutT
                 run->recover_atqa ? "no valid SAK to the next poll" : "no ATQA to the next poll",
                 sizeof(why));
         }
-        furi_string_printf(
-            app->text,
-            "This tag: caught in %u of %u runs, first: %s.\n",
-            score->n - score->k,
-            score->n,
-            why);
+        filter_scout_scene_detail_caught(app, score, why);
     }
 
     const ScoutTagScore alone = scout_tag_sees_pause(test);
@@ -191,12 +310,9 @@ static void filter_scout_scene_detail_tag_otp1(FilterScoutApp* app, const ScoutT
 static void filter_scout_scene_detail_tag_otp2(FilterScoutApp* app, const ScoutTagScore* score) {
     const ScoutTagTest* test = &app->tag;
     const ScoutTagSweep* nt = &test->nt;
-    if(nt->hal_fail) {
-        furi_string_set_str(app->text, "This tag: unknown, NFC failed. Test again.\n");
-        return;
-    }
-    if(nt->lost) {
-        furi_string_set_str(app->text, "This tag: unknown, it left mid-test. Test again.\n");
+    if(nt->hal_fail || nt->lost) {
+        furi_string_set_str(
+            app->text, nt->hal_fail ? FILTER_SCOUT_TAG_NFC_FAILED : FILTER_SCOUT_TAG_LEFT);
         return;
     }
     if(!nt->answered) {
@@ -251,11 +367,20 @@ static void filter_scout_scene_detail_tag_otp2(FilterScoutApp* app, const ScoutT
 static void filter_scout_scene_detail_tag_filter(FilterScoutApp* app, ScoutFilter filter) {
     const ScoutTagScore score = scout_tag_score(&app->tag, filter);
     switch(filter) {
+    case ScoutFilterGen1:
+        filter_scout_scene_detail_tag_short(app, app->tag.halt_gen1, &score);
+        break;
+    case ScoutFilterVersion:
+        filter_scout_scene_detail_tag_version(app, &score);
+        break;
+    case ScoutFilterOtp:
+        filter_scout_scene_detail_tag_otp(app);
+        break;
     case ScoutFilterIlEmu:
         filter_scout_scene_detail_tag_short(app, app->tag.emu, &score);
         break;
     case ScoutFilterIlGen1:
-        filter_scout_scene_detail_tag_short(app, app->tag.gen1, &score);
+        filter_scout_scene_detail_tag_short(app, app->tag.il_gen1, &score);
         break;
     case ScoutFilterIlOtp1:
         filter_scout_scene_detail_tag_otp1(app, &score);
@@ -269,7 +394,8 @@ static void filter_scout_scene_detail_tag_filter(FilterScoutApp* app, ScoutFilte
     furi_string_cat_printf(app->text, "\n%s", scout_kb_filters[filter].test_text);
 }
 
-// The tags that pass and fail what this one did, "*" on those the MF3 filter may stop
+// The tags that pass and fail what this one did, "*" on those a filter the app can't see may
+// stop
 static void filter_scout_scene_detail_tag_like(FilterScoutApp* app) {
     uint32_t passed = 0;
     uint32_t caught = 0;
@@ -285,7 +411,7 @@ static void filter_scout_scene_detail_tag_like(FilterScoutApp* app) {
     bool unsure = false;
     for(size_t i = 0; i < scout_kb_blanks_count; i++) {
         const ScoutBlank* blank = &scout_kb_blanks[i];
-        if(!scout_kb_blank_behaves(blank, ScoutReaderIronLogic, passed, caught)) continue;
+        if(!scout_kb_blank_behaves(blank, app->tag.reader, passed, caught)) continue;
         furi_string_cat_str(app->text, blank->name);
         if(blank->alias) furi_string_cat_printf(app->text, " (%s)", blank->alias);
         furi_string_cat_str(app->text, blank->unsure ? "*\n" : "\n");
@@ -295,8 +421,7 @@ static void filter_scout_scene_detail_tag_like(FilterScoutApp* app) {
         furi_string_set_str(app->text, "None of the tags this app knows.\n");
     }
     if(unsure) {
-        furi_string_cat_printf(
-            app->text, "* %s\n", scout_kb_readers[ScoutReaderIronLogic].unsure_text);
+        furi_string_cat_printf(app->text, "* %s\n", scout_kb_readers[app->tag.reader].unsure_text);
     }
     furi_string_cat_printf(app->text, "\n%s", scout_kb_like_text);
 }

@@ -1,6 +1,6 @@
 #pragma once
 
-// Test tag: waits for a tag on the Flipper's back, then runs Iron Logic's filters on it, in a
+// Test tag: waits for a tag on the Flipper's back, then runs a reader's filters on it, in a
 // thread of its own: the NFC HAL belongs to the thread that acquired it.
 
 #include "scout_tag.h"
@@ -20,15 +20,22 @@ typedef enum {
 typedef struct ScoutTester ScoutTester;
 
 ScoutTester* scout_tester_alloc(void);
+
+/** Stops the test and waits for the thread. Vizit's OTP write test and its restore run to the
+ *  end first: up to about 5 s. */
 void scout_tester_free(ScoutTester* tester);
 
-/** Wait for a tag, then test it into test. test is the tester's until stop() returns or the
- *  state is Done, Busy or Error; meanwhile read only test->card (from Testing on) and
- *  scout_tag_score() of the filters in tested. */
-void scout_tester_start(ScoutTester* tester, ScoutTagTest* test);
+/** Wait for a tag, then run the reader's filters on it into test. test is the tester's until
+ *  free() returns, running() is false, or the state is Done, Busy or Error; meanwhile read only
+ *  test->reader, test->card (from Testing on) and scout_tag_score() of the filters in tested. */
+void scout_tester_start(ScoutTester* tester, ScoutTagTest* test, ScoutReader reader);
 
-/** Stop between two runs and wait for the thread. Safe when not started. */
-void scout_tester_stop(ScoutTester* tester);
+/** Stop between two runs, without waiting, for a screen that must keep taking input: poll
+ *  running(). Vizit's OTP write test and its restore run to the end first. */
+void scout_tester_cancel(ScoutTester* tester);
+
+/** The thread hasn't ended: test is still the tester's. */
+bool scout_tester_running(ScoutTester* tester);
 
 /** @param tested set to the filters whose runs are all in test: those can be read. */
 ScoutTesterState scout_tester_state(ScoutTester* tester, uint32_t* tested);

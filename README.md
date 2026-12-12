@@ -11,9 +11,9 @@ Two reader families:
 **Scan reader** emulates a key that ships with the app. **Advanced scan** emulates a dump of your
 own, and its tag type picks the family: Ultralight for Vizit, Classic for Iron Logic.
 
-**Test tag** works the other way round: hold a MIFARE Classic tag to the Flipper's back, and the
-app runs Iron Logic's filters on it the way the reader does, then shows which ones catch it (see
-[Test tag](#test-tag)).
+**Test tag** works the other way round: pick Vizit or Iron Logic, hold a tag to the Flipper's
+back, and the app runs that reader's filters on it the way the reader does, then shows which ones
+catch it (see [Test tag](#test-tag)).
 
 | Start | Scanning a reader |
 |:---:|:---:|
@@ -22,8 +22,10 @@ app runs Iron Logic's filters on it the way the reader does, then shows which on
 | ![Results: Gen1 and OTP 1 seen twice, OTP 2 once, in 9 polls, 5 of them full; Left scans again, Right opens the tags](screenshots/results.png) | ![OTP 2: seen once in 9 polls, then how the reader times the card's nonce](screenshots/otp2.png) |
 | **Tags that fit (Right)** | **A tag in detail (OK)** |
 | ![Tags: MF-3 with a star, then MF-3.2, MF-4 and more below; the footer lists the checks EMU, Gen1, OTP1, OTP2 and an unknown command](screenshots/tags.png) | ![MF-3 (CUID): may not pass the reader's MF3 filter, which the app can't detect yet](screenshots/tag.png) |
-| **Testing a tag** | **Its results (OK)** |
+| **Testing a tag on Iron Logic** | **Its results (OK)** |
 | ![Test tag done on an OTP 2.0: only the OTP2 chip is filled (UID hidden)](screenshots/test.png) | ![Test tag results: Gen1 and OTP 1 pass, OTP 2 caught in slot +0; footer Caught: OTP2 (UID hidden)](screenshots/test_results.png) |
+| **Testing a tag on Vizit** | **Its results (OK)** |
+| ![Vizit Test tag done on a ULtra with a Vizit key, UID 346FB8B93823C8: only the OTP chip is filled](screenshots/test_vizit.png) | ![Vizit Test tag results: Gen1 backdoor and Version check pass, OTP write test caught; footer Caught: OTP](screenshots/test_vizit_results.png) |
 
 ## What it detects
 
@@ -32,8 +34,8 @@ app runs Iron Logic's filters on it the way the reader does, then shows which on
 | Filter | What the reader does | Fails it |
 |---|---|---|
 | **Gen1 backdoor** | After a `HALT` sends `40` in 7 bits, the wake-up of the Gen1 backdoor, and waits for an answer. A genuine tag never answers | UL-0116 and UL-0416, the first blanks, written through the backdoor |
-| **Version check** | Asks for the tag's version (`GET_VERSION`, `60`) and compares the vendor byte of the answer with the first UID byte. Vizit keys are `34` (Micron) in both | A stock UL21, which answers `04` (NXP) |
-| **OTP write test** | Writes `00 00 00 00` to page 3 (OTP) and reads it back. A real EV1 refuses the write; if the page changed, the reader writes the old value back and rejects the tag | ULtra, whose OTP page is rewritable |
+| **Version check** | Asks for the tag's version (`GET_VERSION`, `60`) and compares the vendor byte of the answer with the first UID byte; the reader also takes `34` from a UID that starts with `04` (NXP). Vizit keys are `34` (Mikron) in both | A stock UL21 with a key's UID: it answers `04` (NXP) |
+| **OTP write test** | Writes `00 00 00 00` to page 3 (OTP) and reads it back. A genuine EV1 never clears OTP bits: it ORs the write in, or sends a NAK once page 3 is locked; if the page changed, the reader writes the old value back and rejects the tag | ULtra, whose OTP page is rewritable |
 
 ### Iron Logic (Classic dumps)
 
@@ -143,19 +145,47 @@ reader family.
 
 ## Test tag
 
-Test tag plays the reader: the Flipper polls the tag on its back and sends what an Iron Logic
-reader sends for each filter. Emulator, Gen1 and OTP 1 run 3 times each, on a fresh field each
-time; OTP 2 times the nonce over many fields. The app never writes to the tag and never completes
-an authentication: it sends `AUTH` only to time the nonce, then turns the field off.
+Test tag plays the reader: the Flipper polls the tag on its back and sends what a Vizit or an Iron
+Logic reader sends for each filter. Each filter runs 3 times, on a fresh field each time, except
+two: Vizit's OTP runs once, and Iron Logic's OTP 2 times the nonce over many fields.
+
+**Vizit**, for Ultralight keys:
+
+| Filter | What the app sends | Caught when the tag |
+|---|---|---|
+| **Gen1 backdoor** | select, `HALT`, then `40` in 7 bits | answers, e.g. a Gen1 tag's ACK |
+| **Version check** | select, then `GET_VERSION` | answers with a vendor byte its UID doesn't allow, or with no version |
+| **OTP write test** | select, `READ` page 3, `WRITE` `00 00 00 00` to it, then select and `READ` it again on a fresh field | lets page 3 change |
+
+The reader takes a vendor byte that matches the UID's first byte, and also `34` from a UID that
+starts with `04`. The app checks the tag's UID as it is now. A copy carries the key's UID, which
+starts with `34`: a blank with an `04` UID that answers `04` passes as it is, but fails once the
+key's UID is on it, and the VER page says so. Looks like judges the tag the same way, so a stock
+UL21 can look like a ULtra until the key's UID is on it.
+
+The OTP write test writes to the tag, as the reader does. A genuine key refuses the write.
+Writing zeros can't change a page 3 of `00 00 00 00`, so such a tag shows `?`: write a key to it
+first. A page 3 that kept its value after a write the tag didn't act on (no answer, or a NAK
+other than 0 and 4) shows `?` too. When page 3 changed, or may have, the app writes the old value
+back and reads it again until it matches, for up to about 5 seconds in case the tag was moved;
+Back waits for it, and the screen keeps moving meanwhile. If that fails, a dialog, the Results
+footer and the OTP page say **Page 3 NOT restored**: the dialog with the tag's UID and the old
+value, and only OK closes it; the page with the old value. Write it back. Nothing else is ever
+written.
+
+![OTP page on a ULtra: the write got an ACK and page 3 went from 34 BD AB D7 to 00 00 00 00, so it is caught; the app wrote 34 BD AB D7 back](screenshots/test_vizit_otp.png)
+
+**Iron Logic**, for MIFARE Classic keys. The app never writes to the tag and never completes an
+authentication: it sends `AUTH` only to time the nonce, then turns the field off.
 
 | Filter | What the app sends | Caught when the tag |
 |---|---|---|
 | **Emulator** | select, then `50` in 7 bits | answers, e.g. with a NAK |
-| **Gen1** | select, then `40` in 7 bits | answers, e.g. a Gen1 tag's ACK |
+| **Gen1** | select, then `50` and `40` in 7 bits | answers the `40`, e.g. a Gen1 tag's ACK |
 | **OTP 1** | the reader's flow: select, `50` and `40` in 7 bits, `REQA`, one RF pause, a `SELECT` with no anticollision, then `REQA` and `SELECT` again | doesn't answer the `REQA`, answers the `SELECT` after the pause, or doesn't send a valid SAK to the next poll |
 | **OTP 2** | select, then `AUTH` | sends its nonce before slot +1, even once |
 
-1. Pick **Test tag** on the start screen.
+1. Pick **Test tag** on the start screen, then the reader: **Vizit** or **Iron Logic**.
 2. Hold the tag to the Flipper's back. Once it finds the tag, the UID goes to the top right and
    the chips settle one by one: filled for a filter that caught the tag in any run, empty for one
    it passed, `?` while unknown. The test takes a few seconds; keep the tag still.
@@ -165,7 +195,8 @@ an authentication: it sends `AUTH` only to time the nonce, then turns the field 
 
 A filter is `caught 1/3` (or `2/3`, `1/2`) when the tag failed only some of the runs that
 counted: the reader may let it in only sometimes. A run counts only when the app selected the tag
-first and the NFC chip never failed, and a filter needs 2 such runs: with fewer it shows `?`.
+first and the NFC chip never failed, and a filter needs 2 such runs (the OTP write test needs its
+one run, and shows `?` in the cases above): with fewer it shows `?`.
 
 **OTP 2** times the tag's nonce. After each `AUTH` the app keeps its receiver deaf a little
 longer, 64 carrier cycles (half a slot) a step, until the nonce comes out cut: the last step that
@@ -184,7 +215,7 @@ select, `50` or `40` before them. A tag that passes OTP 1 but answers there keys
 before the pause, likely the `50`, as the Chameleon Ultra's fix does. It doesn't change the
 result.
 
-The MF3 filter can't be tested yet: Looks like marks with `*` the tags it may stop.
+Iron Logic's MF3 filter can't be tested yet: Looks like marks with `*` the tags it may stop.
 
 ## When there is no advice
 
@@ -205,7 +236,7 @@ list, when:
 |---|---|
 | No reader seen | Nothing polled the Flipper |
 | Dump password rejected | The reader sent a password the dump does not have, and stopped there |
-| Dump fails version check | The dump answers a different version than its UID implies, so the reader stopped before its next check |
+| Dump fails version check | The dump's version answer has a vendor byte its UID doesn't allow (see Version check), so the reader stopped before its next check |
 | Reader did not finish | No full check: the Flipper was taken away mid-check, or the reader never got that far |
 | Missed N frames | Frames were lost while a filter was still unseen, and one of them could have been its check |
 
@@ -257,6 +288,6 @@ clang -std=c11 -Wall -Wextra -Werror -fstrict-flex-arrays=3 -fsanitize=array-bou
 ./test_tag
 ```
 
-The Vizit test frames are byte-for-byte copies of Proxmark3 sniffs of a Vizit reader; the Iron
-Logic ones are made up, in the order its reader (on reader firmware 7.28) sends them, with OTP
-timings from a Flipper's trace.
+test_rules' Vizit frames are byte-for-byte copies of Proxmark3 sniffs of a Vizit reader; its Iron
+Logic ones are made up, in the order an Iron Logic reader (firmware 7.28) sends them, with OTP
+timings from a Flipper's trace. test_tag's runs are made up.

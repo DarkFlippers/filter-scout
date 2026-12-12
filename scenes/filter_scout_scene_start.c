@@ -3,14 +3,6 @@
 
 #include <storage/storage.h>
 
-enum {
-    StartRowScan,
-    StartRowAdvanced,
-    StartRowTest,
-    StartRowGuide,
-    StartRowAbout,
-};
-
 // Advanced scan: the user's own dump
 static bool filter_scout_scene_start_pick_and_start(FilterScoutApp* app) {
     DialogsFileBrowserOptions options;
@@ -24,6 +16,7 @@ static bool filter_scout_scene_start_pick_and_start(FilterScoutApp* app) {
 void filter_scout_scene_start_on_enter(void* context) {
     FilterScoutApp* app = context;
     scout_menu_reset(app->menu, "Filter Scout", NULL, NULL);
+    // Rows in FilterScoutStartRow order
     scout_menu_add(app->menu, ScoutGlyphScan, "Scan reader", "");
     scout_menu_add(app->menu, ScoutGlyphFolder, "Advanced scan", "");
     scout_menu_add(app->menu, ScoutGlyphTag, "Test tag", "");
@@ -36,25 +29,25 @@ void filter_scout_scene_start_on_enter(void* context) {
 
 bool filter_scout_scene_start_on_event(void* context, SceneManagerEvent event) {
     FilterScoutApp* app = context;
-    if(event.type != SceneManagerEventTypeCustom || event.event > StartRowAbout) return false;
+    if(event.type != SceneManagerEventTypeCustom || event.event >= FilterScoutStartCount) {
+        return false;
+    }
 
     scene_manager_set_scene_state(app->scene_manager, FilterScoutSceneStart, event.event);
     switch(event.event) {
-    case StartRowScan:
+    case FilterScoutStartScan:
+    case FilterScoutStartTest:
         scene_manager_next_scene(app->scene_manager, FilterScoutSceneReaders);
         return true;
-    case StartRowAdvanced:
+    case FilterScoutStartAdvanced:
         if(filter_scout_scene_start_pick_and_start(app)) {
             scene_manager_next_scene(app->scene_manager, FilterScoutSceneScan);
         }
         return true;
-    case StartRowTest:
-        scene_manager_next_scene(app->scene_manager, FilterScoutSceneTagTest);
-        return true;
-    case StartRowGuide:
+    case FilterScoutStartGuide:
         scene_manager_next_scene(app->scene_manager, FilterScoutSceneGuide);
         return true;
-    case StartRowAbout:
+    case FilterScoutStartAbout:
         scene_manager_set_scene_state(
             app->scene_manager, FilterScoutSceneDetail, FilterScoutPageAbout);
         scene_manager_next_scene(app->scene_manager, FilterScoutSceneDetail);

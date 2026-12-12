@@ -1,6 +1,7 @@
 #include "../filter_scout_i.h"
 
-// Test tag's results: a row per Iron Logic filter, then the tags that behave the same way
+// Test tag's results: a row per filter of the reader picked, then the tags that behave the same
+// way
 
 static void filter_scout_scene_tag_results_value(
     const ScoutTagTest* test,
@@ -48,12 +49,18 @@ static ScoutGlyph filter_scout_scene_tag_results_glyph(const ScoutTagScore* scor
     }
 }
 
-// "Caught: Gen1+OTP2", or how many it passed. caught: in any run
+// "Caught: Gen1+OTP2", or how many it passed. caught: in any run. A page 3 not restored comes
+// first: the tag needs it back
 static void filter_scout_scene_tag_results_footer(
+    const ScoutTagTest* test,
     uint32_t passed,
     uint32_t caught,
     char* out,
     size_t size) {
+    if(scout_tag_unrestored(test)) {
+        strlcpy(out, FILTER_SCOUT_UNRESTORED, size);
+        return;
+    }
     if(caught) {
         size_t len = strlcpy(out, "Caught: ", size);
         const char* separator = "";
@@ -64,7 +71,7 @@ static void filter_scout_scene_tag_results_footer(
         }
         return;
     }
-    const int32_t total = __builtin_popcount(scout_tag_filters());
+    const int32_t total = __builtin_popcount(scout_tag_filters(test));
     const int32_t pass = __builtin_popcount(passed);
     if(pass == total) {
         snprintf(out, size, "Passes all %ld", (long)total);
@@ -81,7 +88,7 @@ void filter_scout_scene_tag_results_on_enter(void* context) {
     scout_menu_reset(app->menu, title, "Again", NULL);
 
     char value[SCOUT_MENU_VALUE_MAX];
-    const uint32_t filters = scout_tag_filters();
+    const uint32_t filters = scout_tag_filters(test);
     uint32_t stopped = 0;
     for(size_t i = 0; i < ScoutFilterCount; i++) {
         if(!(filters & SCOUT_FILTER_BIT(i))) continue;
@@ -102,17 +109,14 @@ void filter_scout_scene_tag_results_on_enter(void* context) {
     scout_tag_split(test, &passed, &caught);
     if(passed | caught) {
         snprintf(
-            value,
-            sizeof(value),
-            "%u",
-            scout_kb_count_behaving(ScoutReaderIronLogic, passed, caught));
+            value, sizeof(value), "%u", scout_kb_count_behaving(test->reader, passed, caught));
     } else {
         strlcpy(value, "?", sizeof(value));
     }
     scout_menu_add(app->menu, ScoutGlyphTag, "Looks like", value);
 
     char footer[SCOUT_MENU_FOOTER_MAX];
-    filter_scout_scene_tag_results_footer(passed, stopped, footer, sizeof(footer));
+    filter_scout_scene_tag_results_footer(test, passed, stopped, footer, sizeof(footer));
     scout_menu_set_footer(app->menu, footer);
     scout_menu_set_selected(
         app->menu, scene_manager_get_scene_state(app->scene_manager, FilterScoutSceneTagResults));
@@ -135,7 +139,7 @@ bool filter_scout_scene_tag_results_on_event(void* context, SceneManagerEvent ev
     }
 
     uint32_t page;
-    if(!filter_scout_row_page(ScoutReaderIronLogic, event.event, FilterScoutPageOther, &page)) {
+    if(!filter_scout_row_page(app->tag.reader, event.event, FilterScoutPageOther, &page)) {
         return false;
     }
     scene_manager_set_scene_state(

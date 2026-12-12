@@ -268,8 +268,9 @@ void scout_scan_set_dump(ScoutScan* scan, const ScoutDump* dump) {
         true);
 }
 
-void scout_scan_set_tag(ScoutScan* scan, const char* uid) {
+void scout_scan_set_tag(ScoutScan* scan, ScoutReader reader, const char* uid) {
     furi_check(scan);
+    furi_check(reader < ScoutReaderCount);
     furi_check(uid);
     with_view_model(
         scan->view,
@@ -278,7 +279,7 @@ void scout_scan_set_tag(ScoutScan* scan, const char* uid) {
             strlcpy(model->file, "Test tag", sizeof(model->file));
             strlcpy(model->tag, uid, sizeof(model->tag));
             model->tag_test = true;
-            model->filters = scout_rules_reader_filters(ScoutReaderIronLogic);
+            model->filters = scout_rules_reader_filters(reader);
         },
         true);
 }

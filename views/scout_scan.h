@@ -44,8 +44,8 @@ void scout_scan_set_callback(ScoutScan* scan, ScoutScanCallback callback, void* 
 /** The dump being emulated, for the header and the reader's chips: set once per scan. */
 void scout_scan_set_dump(ScoutScan* scan, const ScoutDump* dump);
 
-/** Test tag instead: a tag in place of the reader, Iron Logic's chips, uid at the top right. */
-void scout_scan_set_tag(ScoutScan* scan, const char* uid);
+/** Test tag instead: a tag in place of the reader, the reader's chips, uid at the top right. */
+void scout_scan_set_tag(ScoutScan* scan, ScoutReader reader, const char* uid);
 
 /** Show status; phase is the animation step, one per tick. Redraws only on a visible change. */
 void scout_scan_update(ScoutScan* scan, const ScoutScanStatus* status, uint8_t phase);
