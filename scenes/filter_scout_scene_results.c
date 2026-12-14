@@ -59,6 +59,24 @@ void filter_scout_scene_results_on_enter(void* context) {
             scout_kb_filters[i].name,
             value);
     }
+    if(rules->reader == ScoutReaderIronLogic) {
+        if(rules->rf_pauses) {
+            const uint8_t w = MIN(rules->rf_pause_last_x10, 99U);
+            if(rules->rf_pauses > 1U) {
+                const uint8_t cnt = (uint8_t)MIN(rules->rf_pauses, 99U);
+                snprintf(value, sizeof(value), "%u.%uus x%u", w / 10U, w % 10U, cnt);
+            } else {
+                snprintf(value, sizeof(value), "%u.%uus", w / 10U, w % 10U);
+            }
+        } else {
+            strlcpy(value, conclusive ? "no" : "?", sizeof(value));
+        }
+        scout_menu_add(
+            app->menu,
+            rules->rf_pauses ? ScoutGlyphCheck : ScoutGlyphDash,
+            "RF pause <5us",
+            value);
+    }
     // Shown at 0 too: it says the app watched for filters it does not know, and saw none
     const uint32_t others = scout_rules_others(rules);
     if(others || conclusive) {
@@ -99,7 +117,13 @@ bool filter_scout_scene_results_on_event(void* context, SceneManagerEvent event)
     }
 
     uint32_t page;
-    if(!filter_scout_row_page(app->rules.reader, event.event, FilterScoutPageOther, &page)) {
+    const uint32_t filter_rows =
+        (uint32_t)__builtin_popcount(scout_rules_reader_filters(app->rules.reader));
+    if(app->rules.reader == ScoutReaderIronLogic && event.event == filter_rows) {
+        page = FilterScoutPageRfPause;
+    } else if(app->rules.reader == ScoutReaderIronLogic && event.event == filter_rows + 1U) {
+        page = FilterScoutPageOther;
+    } else if(!filter_scout_row_page(app->rules.reader, event.event, FilterScoutPageOther, &page)) {
         return false;
     }
     scene_manager_set_scene_state(

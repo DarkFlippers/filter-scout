@@ -11,7 +11,17 @@
 #define SCOUT_XTX_CYCLES_PER_US   (64U)
 // Iron Logic's first AUTH of a pass comes 3.3 ms after its select, the others ~0.3 ms
 #define SCOUT_XTX_WAIT_CYCLES     (4000U * SCOUT_XTX_CYCLES_PER_US)
-#define SCOUT_XTX_PAUSES_MAX      (48U)
+// Post-ATQA watch: Iron Logic's blind SELECT arrives ~310-370 us after ATQA (allow 1.2 ms)
+#define SCOUT_XTX_WATCH_CYCLES    (1200U * SCOUT_XTX_CYCLES_PER_US)
+// Transparent-mode entry produces a brief glitch on MISO: wait for 15 us steady HIGH to clear it
+#define SCOUT_XTX_SETTLE_HIGH     (15U * SCOUT_XTX_CYCLES_PER_US)
+#define SCOUT_XTX_SETTLE_MAX      (150U * SCOUT_XTX_CYCLES_PER_US)
+// Isolated RF pause tracking threshold: 0.5 us .. < 5.0 us
+#define SCOUT_XTX_RF_PAUSE_MIN    (32U)
+#define SCOUT_XTX_RF_PAUSE_MAX    (5U * SCOUT_XTX_CYCLES_PER_US)
+// Up to 9-byte SELECT (81 bits -> <= 83 pauses, 164 half-bits)
+#define SCOUT_XTX_PAUSES_MAX      (96U)
+#define SCOUT_XTX_PAUSED_BYTES    (24U)
 // 64 fc, half a bit, in 64 MHz cycles x100
 #define SCOUT_XTX_HALF_BIT_X100   (30206U)
 // A reader's pauses all sit on one grid, give or take a few fc: a quarter half-bit off is noise
@@ -25,7 +35,6 @@
 // From the end of the first pause, +0 is 1236 fc after an X in bit 36 or 1172 fc after the EOF's
 // Z: 36 x 128 + 1300 = 5908 fc either way. MISO shows a pause's end 80 fc late, measured on a PM3
 #define SCOUT_XTX_PLUS0_FC        (5828U)
-#define SCOUT_XTX_PAUSED_BYTES    (16U) // half-bits 0-127: past a 36-bit frame's EOF
 #define SCOUT_XTX_BITS            (37U) // SOF + 4 bytes, each with its parity
 #define SCOUT_XTX_EDGES           (SCOUT_XTX_BITS * 8U)
 
@@ -96,6 +105,7 @@ static bool scout_xtx_miller_ok(const uint8_t* paused, size_t bits) {
         const bool one = k <= bits && scout_xtx_bit(paused, k);
         if(one || !prev_one) {
             const size_t half_bit = one ? 2U * k + 1U : 2U * k;
+            if(half_bit >= SCOUT_XTX_PAUSED_BYTES * 8U) return false;
             want[half_bit / 8U] |= 1U << (half_bit % 8U);
         }
         prev_one = one;
@@ -103,9 +113,50 @@ static bool scout_xtx_miller_ok(const uint8_t* paused, size_t bits) {
     return memcmp(want, paused, sizeof(want)) == 0;
 }
 
-// Pause ends -> bits -> bytes, into res; its bits stay 0 unless they make a 7- or 36-bit frame.
+static void scout_xtx_record_pause(
+    ScoutXtxResult* res,
+    uint32_t fall,
+    uint32_t rise,
+    uint32_t ref_start) {
+    const uint32_t width = rise - fall;
+    if(res->rf_pause || width < SCOUT_XTX_RF_PAUSE_MIN || width >= SCOUT_XTX_RF_PAUSE_MAX) return;
+    res->rf_pause = true;
+    res->rf_pause_us_x10 = (uint8_t)((width * 10U + SCOUT_XTX_CYCLES_PER_US / 2U) /
+                                     SCOUT_XTX_CYCLES_PER_US);
+    const uint32_t off_us = (fall - ref_start) / SCOUT_XTX_CYCLES_PER_US;
+    res->rf_pause_offset_us = (uint16_t)(off_us > UINT16_MAX ? UINT16_MAX : off_us);
+}
+
+// Wait for MISO to stay continuously HIGH for min_high cycles (clears transparent-mode entry glitch)
+static bool scout_xtx_settle_high(uint32_t min_high, uint32_t timeout) {
+    GPIO_TypeDef* port = gpio_spi_r_miso.port;
+    const uint32_t pin = gpio_spi_r_miso.pin;
+    const uint32_t t0 = DWT->CYCCNT;
+    uint32_t high_start = t0;
+    bool high = (port->IDR & pin) != 0U;
+    while(DWT->CYCCNT - t0 < timeout) {
+        if(port->IDR & pin) {
+            if(!high) {
+                high = true;
+                high_start = DWT->CYCCNT;
+            } else if(DWT->CYCCNT - high_start >= min_high) {
+                return true;
+            }
+        } else {
+            high = false;
+        }
+    }
+    return false;
+}
+
+// Pause ends -> bits -> bytes, into res.
+// allow_any_bytes: false for scout_xtx_run (7- or 36-bit only), true for watch_pause (also 9B SEL)
 // @return the first pause's end, fitted to all of them
-static uint32_t scout_xtx_decode(ScoutXtxResult* res, const uint32_t* rise, size_t n) {
+static uint32_t scout_xtx_decode(
+    ScoutXtxResult* res,
+    const uint32_t* rise,
+    size_t n,
+    bool allow_any_bytes) {
     uint8_t paused[SCOUT_XTX_PAUSED_BYTES] = {0}; // a bit per half-bit
     // Off the half-bit grid from the first pause, in cycles x100
     int32_t residual_sum = 0, residual_min = INT32_MAX, residual_max = INT32_MIN;
@@ -140,34 +191,53 @@ static uint32_t scout_xtx_decode(ScoutXtxResult* res, const uint32_t* rise, size
         const uint16_t crc = scout_crc_a(res->data, 2);
         res->crc_ok = parity_ok && res->data[2] == (uint8_t)crc &&
                       res->data[3] == (uint8_t)(crc >> 8);
+        res->bits = 36U;
     } else if(bits == 7U) {
         // No parity or CRC to catch noise that happens to span 7 bits
         if(!scout_xtx_miller_ok(paused, bits)) return rise[0];
         res->data[0] = scout_xtx_byte(paused, 1U, 7U);
+        res->bits = 7U;
+    } else if(allow_any_bytes && bits >= 18U && (bits % 9U) == 0U && bits <= 90U) {
+        if(!scout_xtx_miller_ok(paused, bits)) return rise[0];
+        const size_t bytes = bits / 9U;
+        const size_t keep = bytes < sizeof(res->data) ? bytes : sizeof(res->data);
+        for(size_t i = 0; i < keep; i++) {
+            res->data[i] = scout_xtx_byte(paused, i * 9U + 1U, 8U);
+        }
+        res->bits = (uint8_t)(bytes * 8U);
     } else {
         return rise[0];
     }
-    res->bits = (uint8_t)bits;
     // Averaged over every pause: the poll loop's own jitter mostly cancels
     return rise[0] + (uint32_t)(mean / 100);
 }
 
-// MISO idles high and each reader pause pulls it low. @return the pauses of the first frame,
-// their ends in rise, or 0: none came in time, or *broken when they made no frame (the pin stuck
-// low, or more pauses than any frame decoded here)
-static size_t scout_xtx_listen(uint32_t* rise, uint32_t start, bool* broken) {
+// MISO idles high and each reader pause pulls it low.
+// Records any isolated <5 us lone pause (n == 1) in res.
+// stop_on_pause: true for post-ATQA watch (return immediately once <5 us pause caught).
+static size_t scout_xtx_listen(
+    uint32_t* rise,
+    uint32_t* first_fall,
+    uint32_t start,
+    uint32_t ref_start,
+    uint32_t wait_cycles,
+    bool early_36_cut,
+    bool stop_on_pause,
+    ScoutXtxResult* res,
+    bool* broken) {
     GPIO_TypeDef* port = gpio_spi_r_miso.port;
     const uint32_t pin = gpio_spi_r_miso.pin;
     size_t n = 0;
-    // A lone pause is no frame (entering transparent mode makes one): wait for the next
     while(n < 2U) {
         while(port->IDR & pin) {
-            if(DWT->CYCCNT - start > SCOUT_XTX_WAIT_CYCLES) return 0;
+            if(DWT->CYCCNT - start > wait_cycles) return 0;
         }
         n = 0;
+        uint32_t fall0 = 0;
         bool quiet = false;
         while(!quiet) {
             const uint32_t fall = DWT->CYCCNT;
+            if(!n) fall0 = fall;
             while(!(port->IDR & pin)) {
                 if(DWT->CYCCNT - fall > SCOUT_XTX_STUCK_CYCLES) {
                     *broken = true;
@@ -181,10 +251,20 @@ static size_t scout_xtx_listen(uint32_t* rise, uint32_t start, bool* broken) {
             }
             rise[n++] = end;
             // A 36-bit frame's last pause ends it: waiting for quiet would spend an AUTH's slack
-            if(n > 1U && scout_xtx_half_bits(end - rise[0]) >= SCOUT_XTX_LAST_HALF_BIT) return n;
+            if(early_36_cut && n > 1U &&
+               scout_xtx_half_bits(end - rise[0]) >= SCOUT_XTX_LAST_HALF_BIT) {
+                if(first_fall) *first_fall = fall0;
+                return n;
+            }
             while(!quiet && (port->IDR & pin)) {
                 quiet = DWT->CYCCNT - end > SCOUT_XTX_QUIET_CYCLES;
             }
+        }
+        if(n == 1U) {
+            scout_xtx_record_pause(res, fall0, rise[0], ref_start);
+            if(stop_on_pause && res->rf_pause) return 0;
+        } else if(first_fall) {
+            *first_fall = fall0;
         }
     }
     return n;
@@ -222,20 +302,28 @@ const ScoutXtxResult* scout_xtx_run(ScoutXtx* xtx) {
     const uint32_t mosi_set = gpio_spi_r_mosi.pin;
     const uint32_t mosi_reset = gpio_spi_r_mosi.pin << 16U;
 
-    // furi_hal_nfc_transparent_mode_enter, which apps can't call, with interrupts masked in
-    // place of its IRQ pin ISR removal. MISO shows the reader's pauses, MOSI drives the load
-    // modulation; every path below leaves through the restore at the end
+    const uint32_t entry_t = DWT->CYCCNT;
     st25r3916_direct_cmd(handle, ST25R3916_CMD_TRANSPARENT_MODE);
     furi_hal_spi_bus_handle_deinit(handle);
     const uint32_t primask = __get_PRIMASK();
     __disable_irq();
 
     uint32_t rise[SCOUT_XTX_PAUSES_MAX];
+    uint32_t fall0 = 0;
     bool broken = false;
-    const size_t n = scout_xtx_listen(rise, DWT->CYCCNT, &broken);
+    size_t n = 0;
+    if(scout_xtx_settle_high(SCOUT_XTX_SETTLE_HIGH, SCOUT_XTX_SETTLE_MAX)) {
+        n = scout_xtx_listen(
+            rise, &fall0, DWT->CYCCNT, entry_t, SCOUT_XTX_WAIT_CYCLES, true, false, res, &broken);
+    }
     do {
         if(!n) break;
-        const uint32_t sof_end = scout_xtx_decode(res, rise, n);
+        uint32_t sof_end = scout_xtx_decode(res, rise, n, false);
+        if(!res->bits && n >= 5U) {
+            // Check if a <5 us lone pause preceded the frame by < 23.6 us
+            sof_end = scout_xtx_decode(res, &rise[1], n - 1U, false);
+            if(res->bits) scout_xtx_record_pause(res, fall0, rise[0], entry_t);
+        }
         broken = !res->bits;
         if(res->bits != 36U || !res->crc_ok ||
            (res->data[0] != MF_CLASSIC_CMD_AUTH_KEY_A &&
@@ -258,13 +346,58 @@ const ScoutXtxResult* scout_xtx_run(ScoutXtx* xtx) {
         res->sent = true;
     } while(false);
 
-    // furi_hal_nfc_transparent_mode_exit, the interrupts restored as they were
     *bsrr = mosi_reset;
     __set_PRIMASK(primask);
     furi_hal_spi_bus_handle_init(handle);
     st25r3916_direct_cmd(handle, ST25R3916_CMD_UNMASK_RECEIVE_DATA);
     res->field_lost = !furi_hal_nfc_field_is_present();
-    // With the field gone, MISO no longer shows pauses
     res->lost = broken && !res->field_lost;
+    return res;
+}
+
+const ScoutXtxResult* scout_xtx_watch_pause(ScoutXtx* xtx, uint32_t atqa_end_cyc) {
+    furi_check(xtx);
+    ScoutXtxResult* res = &xtx->result;
+    memset(res, 0, sizeof(*res));
+
+    const FuriHalSpiBusHandle* handle = &furi_hal_spi_bus_handle_nfc;
+    volatile uint32_t* bsrr = &gpio_spi_r_mosi.port->BSRR;
+    const uint32_t mosi_reset = gpio_spi_r_mosi.pin << 16U;
+
+    st25r3916_direct_cmd(handle, ST25R3916_CMD_TRANSPARENT_MODE);
+    furi_hal_spi_bus_handle_deinit(handle);
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    uint32_t rise[SCOUT_XTX_PAUSES_MAX];
+    uint32_t fall0 = 0;
+    bool broken = false;
+    size_t n = 0;
+    if(scout_xtx_settle_high(SCOUT_XTX_SETTLE_HIGH, SCOUT_XTX_SETTLE_MAX)) {
+        n = scout_xtx_listen(
+            rise,
+            &fall0,
+            DWT->CYCCNT,
+            atqa_end_cyc,
+            SCOUT_XTX_WATCH_CYCLES,
+            false,
+            true,
+            res,
+            &broken);
+    }
+    if(n) {
+        scout_xtx_decode(res, rise, n, true);
+        if(!res->bits && n >= 5U) {
+            scout_xtx_decode(res, &rise[1], n - 1U, true);
+            if(res->bits) scout_xtx_record_pause(res, fall0, rise[0], atqa_end_cyc);
+        }
+        if(res->bits) res->frame_end = rise[n - 1U];
+    }
+
+    *bsrr = mosi_reset;
+    __set_PRIMASK(primask);
+    furi_hal_spi_bus_handle_init(handle);
+    st25r3916_direct_cmd(handle, ST25R3916_CMD_UNMASK_RECEIVE_DATA);
+    res->field_lost = !furi_hal_nfc_field_is_present();
     return res;
 }

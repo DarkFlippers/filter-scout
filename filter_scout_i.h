@@ -28,6 +28,7 @@ typedef enum {
 /** Pages of the Detail scene. The first ones are the filters, in ScoutFilter order. */
 typedef enum {
     FilterScoutPageOther = ScoutFilterCount,
+    FilterScoutPageRfPause,
     FilterScoutPageTags, /**< One page per ScoutReader, from here. */
     FilterScoutPageAbout = FilterScoutPageTags + ScoutReaderCount,
 } FilterScoutPage;
@@ -78,6 +79,7 @@ typedef struct {
     ScoutTagTest tag;
     uint32_t last_command_tick;
     bool scan_done; // the reader is done: emulation stopped, the screen waits for OK
+    uint16_t scan_rf_pauses; // last seen count: vibrate on first <5 us RF pause
     uint8_t phase;
 } FilterScoutApp;
 

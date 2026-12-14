@@ -44,6 +44,21 @@ static void scout_engine_queue(ScoutEngine* engine, const ScoutFrame* frame) {
     if(furi_message_queue_put(engine->queue, frame, 0) != FuriStatusOk) engine->dropped++;
 }
 
+static void scout_engine_queue_rf_pause(
+    ScoutEngine* engine,
+    const ScoutXtxResult* res,
+    ScoutRfPauseAfter after) {
+    if(!res->rf_pause) return;
+    ScoutFrame pause = {
+        .type = ScoutFrameTypeRfPause,
+        .len = 2U,
+        .bits = res->rf_pause_offset_us,
+        .end = DWT->CYCCNT,
+        .data = {res->rf_pause_us_x10, (uint8_t)after},
+    };
+    scout_engine_queue(engine, &pause);
+}
+
 // Iron Logic's OTP 2 rejects a card whose nT comes at +0, about 8 slots before the chip's own
 // path can send it: to test for it, the frame after the select is taken, and an AUTH answered,
 // outside the chip
@@ -64,6 +79,8 @@ static void scout_engine_xtx(ScoutEngine* engine) {
     scout_xtx_prepare(engine->xtx, scout_mfc_peek_nt(engine->mfc)->data);
     // Lost like a frame a full queue drops: it may have been a filter's
     if(res->lost) engine->dropped++;
+    // Queue any <5 us RF pause seen after SAK before the frame that followed it
+    scout_engine_queue_rf_pause(engine, res, ScoutRfPauseAfterSak);
     // The chip never saw the frame: the rules get it from here, its parity stripped as the
     // chip's trace would. Stamped late, which nothing times
     if(res->bits) {
@@ -114,10 +131,27 @@ static void scout_engine_trace_callback(const NfcTraceEvent* event, void* contex
 }
 
 // The chip's own path answers a plain AUTH, too late for +0, when the frame came after the wait:
-// its next nonce is encoded here, not in the short gap between the next select and its AUTH
+// its next nonce is encoded here, not in the short gap between the next select and its AUTH.
+// After a probe ATQA, also watch MISO in transparent mode for a <5 us RF pause before SELECT.
 static NfcCommand scout_engine_mfc_callback(NfcGenericEvent event, void* context) {
     ScoutEngine* engine = context;
     const NfcCommand command = scout_mfc_run(event, engine->mfc);
+    uint32_t atqa_end = 0;
+    if(scout_mfc_take_atqa_sent(engine->mfc, &atqa_end)) {
+        const ScoutXtxResult* res = scout_xtx_watch_pause(engine->xtx, atqa_end);
+        scout_engine_queue_rf_pause(engine, res, ScoutRfPauseAfterAtqa);
+        if(res->bits) {
+            const uint8_t len = res->bits == 7U ? 1U : (uint8_t)MIN((res->bits + 7U) / 8U, 4U);
+            ScoutFrame frame = {
+                .type = ScoutFrameTypeRxUnanswered,
+                .end = res->frame_end,
+                .bits = res->bits == 36U ? 32U : res->bits,
+                .len = len,
+            };
+            memcpy(frame.data, res->data, len);
+            scout_engine_queue(engine, &frame);
+        }
+    }
     scout_xtx_prepare(engine->xtx, scout_mfc_peek_nt(engine->mfc)->data);
     return command;
 }

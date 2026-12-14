@@ -33,6 +33,9 @@ const MfClassicNt* scout_mfc_peek_nt(const ScoutMfc* mfc);
  *  NfcCommandSleep (idle) or NfcCommandContinue. */
 NfcCommand scout_mfc_take(ScoutMfc* mfc, const ScoutXtxResult* res);
 
+/** NFC worker: true once right after scout_mfc_run() sent ATQA to a probe REQA; writes DWT end. */
+bool scout_mfc_take_atqa_sent(ScoutMfc* mfc, uint32_t* atqa_end);
+
 #ifdef __cplusplus
 }
 #endif

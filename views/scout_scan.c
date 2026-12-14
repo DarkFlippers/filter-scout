@@ -150,16 +150,35 @@ static void scout_scan_draw_chip(
     canvas_set_color(canvas, ColorBlack);
 }
 
+// Mini RF carrier-drop notch glyph ("--|_|-") drawn when a <5 us pause is detected
+static void scout_scan_draw_rf_notch(Canvas* canvas, int32_t x, int32_t y) {
+    canvas_draw_line(canvas, x, y, x + 4, y);
+    canvas_draw_line(canvas, x, y + 1, x + 4, y + 1);
+    canvas_draw_line(canvas, x + 4, y, x + 4, y + 6);
+    canvas_draw_line(canvas, x + 4, y + 6, x + 9, y + 6);
+    canvas_draw_line(canvas, x + 9, y, x + 9, y + 6);
+    canvas_draw_line(canvas, x + 9, y, x + 13, y);
+    canvas_draw_line(canvas, x + 9, y + 1, x + 13, y + 1);
+}
+
 static void scout_scan_draw(Canvas* canvas, void* data) {
     const ScoutScanModel* model = data;
     const ScoutScanStatus* status = &model->status;
     canvas_clear(canvas);
 
-    // The file as title (the state word says it is scanning); lost frames replace the type
+    // The file as title (the state word says it is scanning); lost frames or RF pause in info
     char line[24];
     const char* info = model->tag;
     if(status->dropped) {
         snprintf(line, sizeof(line), "missed %lu", status->dropped);
+        info = line;
+    } else if(!model->tag_test && status->rf_pauses) {
+        snprintf(
+            line,
+            sizeof(line),
+            "RF %u.%uus",
+            status->rf_pause_last_x10 / 10U,
+            status->rf_pause_last_x10 % 10U);
         info = line;
     }
     scout_draw_header_info(canvas, model->file, info);
@@ -181,6 +200,7 @@ static void scout_scan_draw(Canvas* canvas, void* data) {
     canvas_set_font(canvas, FontPrimary);
     const bool testing = model->tag_test && status->state == ScoutScanStateTalking;
     canvas_draw_str(canvas, SCOUT_TEXT_X, 26, testing ? "TESTING" : states[status->state]);
+    if(!model->tag_test && status->rf_pauses) scout_scan_draw_rf_notch(canvas, 112, 18);
 
     canvas_set_font(canvas, FontSecondary);
     if(status->state == ScoutScanStateWaiting) {
@@ -197,7 +217,16 @@ static void scout_scan_draw(Canvas* canvas, void* data) {
     } else {
         snprintf(line, sizeof(line), "Polls: %u", status->polls);
         canvas_draw_str(canvas, SCOUT_TEXT_X, 37, line);
-        snprintf(line, sizeof(line), "Frames: %lu", status->frames);
+        if(!model->tag_test && status->rf_pauses) {
+            snprintf(
+                line,
+                sizeof(line),
+                "RF<5: %u.%uus",
+                status->rf_pause_last_x10 / 10U,
+                status->rf_pause_last_x10 % 10U);
+        } else {
+            snprintf(line, sizeof(line), "Frames: %lu", status->frames);
+        }
         canvas_draw_str(canvas, SCOUT_TEXT_X, 46, line);
     }
 
@@ -313,6 +342,7 @@ void scout_scan_set_tag(ScoutScan* scan, ScoutReader reader, const char* uid) {
 static bool scout_scan_status_equal(const ScoutScanStatus* a, const ScoutScanStatus* b) {
     return a->state == b->state && a->polls == b->polls && a->frames == b->frames &&
            a->dropped == b->dropped && a->watched == b->watched &&
+           a->rf_pauses == b->rf_pauses && a->rf_pause_last_x10 == b->rf_pause_last_x10 &&
            memcmp(a->hits, b->hits, sizeof(a->hits)) == 0;
 }
 

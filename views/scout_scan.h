@@ -25,6 +25,8 @@ typedef struct {
     uint32_t dropped;
     uint32_t watched; /**< Filters the firmware can see, or a tag's settled: others get a "?". */
     uint16_t hits[ScoutFilterCount]; /**< For a tag: non-zero = the filter caught it. */
+    uint16_t rf_pauses; /**< Isolated <5 us RF pauses seen on MISO. */
+    uint8_t rf_pause_last_x10; /**< Latest <5 us RF pause width in 0.1 us. */
 } ScoutScanStatus;
 
 typedef struct ScoutScan ScoutScan;

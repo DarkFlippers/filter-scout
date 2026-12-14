@@ -17,6 +17,8 @@ static void filter_scout_scene_scan_refresh(FilterScoutApp* app) {
         .frames = rules->frames,
         .dropped = rules->dropped,
         .watched = scout_rules_watched(rules),
+        .rf_pauses = rules->rf_pauses,
+        .rf_pause_last_x10 = rules->rf_pause_last_x10,
     };
     if(app->scan_done) {
         status.state = ScoutScanStateDone;
@@ -52,7 +54,9 @@ static void filter_scout_scene_scan_tick(FilterScoutApp* app) {
     uint32_t new_hits = 0;
     scout_engine_drain(app->engine, &app->rules, &new_hits);
     if(app->rules.commands != commands) app->last_command_tick = furi_get_tick();
-    if(new_hits) notification_message(app->notifications, &sequence_single_vibro);
+    const bool first_rf_pause = !app->scan_rf_pauses && app->rules.rf_pauses > 0U;
+    app->scan_rf_pauses = app->rules.rf_pauses;
+    if(new_hits || first_rf_pause) notification_message(app->notifications, &sequence_single_vibro);
 
     if(scout_rules_done(&app->rules, filter_scout_scene_scan_quiet(app))) {
         filter_scout_scene_scan_done(app);
@@ -78,6 +82,7 @@ static void filter_scout_scene_scan_begin(FilterScoutApp* app) {
     scout_scan_set_dump(app->scan, scout_engine_get_dump(app->engine));
     app->last_command_tick = 0;
     app->scan_done = false;
+    app->scan_rf_pauses = 0;
     app->phase = 0;
     filter_scout_scene_scan_refresh(app);
     notification_message(app->notifications, &sequence_blink_start_cyan);

@@ -48,6 +48,8 @@ struct ScoutMfc {
 
     ScoutMfcState state;
     bool encrypted;
+    bool atqa_sent;
+    uint32_t atqa_end;
     ScoutMfcPending pending;
     uint8_t write_block;
 
@@ -283,6 +285,8 @@ static NfcCommand scout_mfc_short_frame(ScoutMfc* mfc, const BitBuffer* buff) {
             // RF pause after the ATQA resets a real chip, so it misses the probe SELECT: go IDLE.
             // On a TX error stay in the probe, so the reader's retried REQA gets the ATQA
             if(iso14443_3a_listener_tx(mfc->iso3, mfc->tx_plain) == Iso14443_3aErrorNone) {
+                mfc->atqa_end = DWT->CYCCNT;
+                mfc->atqa_sent = true;
                 scout_mfc_reset_state(mfc);
                 return NfcCommandSleep;
             }
@@ -382,7 +386,8 @@ NfcCommand scout_mfc_take(ScoutMfc* mfc, const ScoutXtxResult* res) {
         }
         return NfcCommandContinue;
     }
-    if(res->bits == 7U && res->data[0] == MF_CLASSIC_CMD_HALT_MSB) {
+    if(res->bits == 7U &&
+       (res->data[0] == MF_CLASSIC_CMD_HALT_MSB || res->data[0] == SCOUT_CMD_REQA)) {
         scout_mfc_probe_seen(mfc);
         return NfcCommandContinue;
     }
@@ -392,6 +397,14 @@ NfcCommand scout_mfc_take(ScoutMfc* mfc, const ScoutXtxResult* res) {
     const bool halt = !res->field_lost && res->crc_ok && res->data[0] == MF_CLASSIC_CMD_HALT_MSB &&
                       res->data[1] == MF_CLASSIC_CMD_HALT_LSB;
     return halt ? NfcCommandHalt : NfcCommandSleep;
+}
+
+bool scout_mfc_take_atqa_sent(ScoutMfc* mfc, uint32_t* atqa_end) {
+    furi_check(mfc);
+    if(!mfc->atqa_sent) return false;
+    mfc->atqa_sent = false;
+    if(atqa_end) *atqa_end = mfc->atqa_end;
+    return true;
 }
 
 ScoutMfc* scout_mfc_alloc(const MfClassicData* data) {

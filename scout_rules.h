@@ -18,6 +18,7 @@ typedef enum {
     ScoutFrameTypeTx, /**< Flipper to reader. */
     ScoutFrameTypeActivated, /**< The chip answered anticollision: the reader polled again. */
     ScoutFrameTypeRxUnanswered, /**< Reader to Flipper while the tag was halted or idle. */
+    ScoutFrameTypeRfPause, /**< Isolated <5 us RF pause on MISO: data[0]=us*10, data[1]=after, bits=off_us. */
 } ScoutFrameType;
 
 /** One frame as the NFC thread hands it over: fixed size, no pointers. */
@@ -69,7 +70,23 @@ _Static_assert(ScoutFilterCount < 32, "filters are bits of a uint32_t");
 #define SCOUT_FILTERS_ALL        (SCOUT_FILTER_BIT(ScoutFilterCount) - 1UL)
 
 /** Distinct unknown commands remembered; more are only counted. */
-#define SCOUT_OTHER_MAX (8U)
+#define SCOUT_OTHER_MAX    (8U)
+/** Recent <5 us RF pauses kept with surrounding command context. */
+#define SCOUT_RF_PAUSE_MAX (4U)
+
+typedef enum {
+    ScoutRfPauseAfterSak, /**< Seen in transparent mode right after SELECT/SAK. */
+    ScoutRfPauseAfterAtqa, /**< Seen in transparent mode right after probe ATQA. */
+} ScoutRfPauseAfter;
+
+typedef struct {
+    uint8_t width_us_x10; /**< Pause width in 0.1 us (e.g. 33 = 3.3 us, < 5.0 us). */
+    uint8_t after; /**< ScoutRfPauseAfter. */
+    uint16_t offset_us; /**< Delay after SAK/ATQA end, in us. */
+    uint8_t next_cmd; /**< Next reader command byte after this pause. */
+    bool next_short; /**< True if next_cmd was a 7-bit short frame. */
+    bool has_next; /**< True once the next reader command arrived. */
+} ScoutRfPause;
 
 typedef struct {
     uint8_t cmd;
@@ -142,7 +159,15 @@ typedef struct {
      *  keys. */
     bool pass_unsure;
     uint8_t otp; /**< ScoutOtp, in this poll. */
+    bool otp_rf_pause; /**< A <5 us RF pause was directly seen on MISO after this poll's ATQA. */
     uint32_t otp_atqa_end; /**< As ScoutFrame.end. */
+    uint16_t rf_pauses; /**< Total isolated <5 us RF pauses detected on MISO. */
+    uint8_t rf_pause_min_x10; /**< Shortest <5 us RF pause width (0.1 us). */
+    uint8_t rf_pause_max_x10; /**< Longest <5 us RF pause width (0.1 us). */
+    uint8_t rf_pause_last_x10; /**< Most recent <5 us RF pause width (0.1 us). */
+    ScoutRfPause rf_pause_log[SCOUT_RF_PAUSE_MAX];
+    uint8_t rf_pause_log_count;
+    bool rf_pause_pending; /**< Waiting for the next reader frame to tag the last logged pause. */
     /** Filters whose settling frame went unseen, unknown until one is seen: Iron Logic's OTP1
      *  after a REQA with no SELECT right after it. OTP2, unknown until a clean pass, is not kept
      *  here: scout_rules_watched works it out. */

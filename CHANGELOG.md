@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6
+
+- Iron Logic scans (**Scan reader** and **Advanced scan** with your own `.nfc` dump) now directly track isolated `<5 us` RF carrier pauses (`0.5–5.0 us`) on `MISO` in ST25R3916 Transparent Mode (`0xDC`), both right after `SAK` and right after the probe `ATQA` (including readers like `otp1.trace` that send `REQA` directly after `SAK` without `50(7)`)
+- Scan screen: draws a carrier-drop notch indicator next to the state and shows the measured width (`RF 3.3us` / `RF<5: 3.3us`) with a single vibration as soon as a `<5 us` pause is caught
+- Results: adds an **RF pause <5us** row for Iron Logic showing the measured width (`3.3us` / `no` / `?`); opening it lists exact count, width range, offset in `us`, and which commands each pause appeared between (e.g. `3.3us: ATQA -> SELECT (+120us)`). A direct `<5 us` pause after `ATQA` also confirms `OTP 1`
+- Host tests (`test/test_rules.c`): added coverage for direct `<5 us` RF pause tracking and `otp1.trace`'s double-`REQA` probe flow
+
 ## 1.5
 
 - Iron Logic's **MF3** filter, the fifth: the reader sends `RATS` right after the first SAK, then selects the card again, and later rejects a card by three signs together: its nonce 6 slots after +0, its `READ` data in slot +1, and a NAK to the `RATS`. MF-3 (CUID) blanks, and some OTP (FUID) batches, show all three; genuine cards and the other blanks differ in at least one. The signs come from Proxmark3 timings of 14 tags against a reader

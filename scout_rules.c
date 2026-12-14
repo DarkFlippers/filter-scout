@@ -242,11 +242,20 @@ static bool scout_rules_il_blind_select(const ScoutFrame* frame) {
 // unknown, not "no"
 static uint32_t scout_rules_il_settle(ScoutRules* rules, const ScoutFrame* frame) {
     if(rules->otp == ScoutOtpIdle) return 0;
+    // Some Iron Logic readers (otp1.trace) send REQA to the selected card (silent) and a second
+    // REQA 5 ms later (which gets ATQA): keep ScoutOtpReqa until ATQA is sent
+    if(rules->otp == ScoutOtpReqa && frame && scout_is_short(frame, false) && frame->len &&
+       frame->data[0] == SCOUT_CMD_REQA) {
+        return 0;
+    }
     const bool timed = rules->otp == ScoutOtpAtqa;
+    const bool direct_pause = rules->otp_rf_pause;
     rules->otp = ScoutOtpIdle;
+    rules->otp_rf_pause = false;
     if(!timed || !frame || !scout_rules_il_blind_select(frame)) {
+        if(direct_pause) return scout_rules_hit(rules, ScoutFilterIlOtp1);
         rules->unresolved |= SCOUT_FILTER_BIT(ScoutFilterIlOtp1);
-    } else if(frame->end - rules->otp_atqa_end >= SCOUT_IL_OTP1_MIN_CYCLES) {
+    } else if(direct_pause || frame->end - rules->otp_atqa_end >= SCOUT_IL_OTP1_MIN_CYCLES) {
         return scout_rules_hit(rules, ScoutFilterIlOtp1);
     } else {
         scout_other_add(rules, SCOUT_CMD_REQA, true);
@@ -498,7 +507,35 @@ static bool scout_is_polling(const ScoutFrame* frame) {
            frame->len && scout_is_poll_cmd(frame->data[0]);
 }
 
+static void scout_rules_rf_pause(ScoutRules* rules, const ScoutFrame* frame) {
+    if(frame->len < 2U) return;
+    const uint8_t width_x10 = frame->data[0];
+    const uint8_t after = frame->data[1];
+    scout_inc16(&rules->rf_pauses);
+    rules->rf_pause_last_x10 = width_x10;
+    if(!rules->rf_pause_min_x10 || width_x10 < rules->rf_pause_min_x10) {
+        rules->rf_pause_min_x10 = width_x10;
+    }
+    if(width_x10 > rules->rf_pause_max_x10) rules->rf_pause_max_x10 = width_x10;
+    if(rules->rf_pause_log_count < SCOUT_RF_PAUSE_MAX) {
+        rules->rf_pause_log[rules->rf_pause_log_count++] = (ScoutRfPause){
+            .width_us_x10 = width_x10,
+            .after = after,
+            .offset_us = frame->bits,
+        };
+        rules->rf_pause_pending = true;
+    }
+    if(rules->reader == ScoutReaderIronLogic && after == ScoutRfPauseAfterAtqa &&
+       rules->otp == ScoutOtpAtqa) {
+        rules->otp_rf_pause = true;
+    }
+}
+
 uint32_t scout_rules_feed(ScoutRules* rules, const ScoutFrame* frame) {
+    if(frame->type == ScoutFrameTypeRfPause) {
+        scout_rules_rf_pause(rules, frame);
+        return 0;
+    }
     const bool polling = scout_is_polling(frame);
     if(rules->frames < UINT32_MAX) rules->frames++;
     if(frame->type != ScoutFrameTypeTx && !polling && rules->commands < UINT32_MAX) {
@@ -509,14 +546,26 @@ uint32_t scout_rules_feed(ScoutRules* rules, const ScoutFrame* frame) {
     uint32_t found = 0;
     switch(frame->type) {
     case ScoutFrameTypeRx:
-    case ScoutFrameTypeRxUnanswered:
-        if(!polling) rules->poll_heard = true;
-        found = reader->rx(rules, frame, frame->type == ScoutFrameTypeRxUnanswered);
+    case ScoutFrameTypeRxUnanswered: {
+        const bool unanswered = frame->type == ScoutFrameTypeRxUnanswered;
+        if(!polling) {
+            rules->poll_heard = true;
+            if(rules->rf_pause_pending && rules->rf_pause_log_count && frame->len) {
+                ScoutRfPause* p = &rules->rf_pause_log[rules->rf_pause_log_count - 1U];
+                p->next_cmd = frame->data[0];
+                p->next_short = scout_is_short(frame, unanswered);
+                p->has_next = true;
+                rules->rf_pause_pending = false;
+            }
+        }
+        found = reader->rx(rules, frame, unanswered);
         break;
+    }
     case ScoutFrameTypeTx:
         if(reader->tx) reader->tx(rules, frame);
         break;
     case ScoutFrameTypeActivated:
+        rules->rf_pause_pending = false;
         // Before the poll's state clears: the hook reads the poll that just ended
         if(reader->poll) reader->poll(rules);
         scout_inc16(&rules->polls);

@@ -1635,6 +1635,51 @@ static void test_il_auth_steps(void) {
     CHECK(!rules.pass_unsure);
 }
 
+static ScoutFrame rf_pause_frame(uint8_t width_x10, ScoutRfPauseAfter after, uint16_t offset_us) {
+    return (ScoutFrame){
+        .type = ScoutFrameTypeRfPause,
+        .len = 2U,
+        .bits = offset_us,
+        .data = {width_x10, (uint8_t)after},
+    };
+}
+
+// Direct <5 us RF pause capture: otp1.trace double-REQA flow (ATQA -> SELECT) and SAK -> AUTH
+static void test_il_rf_pause_direct(void) {
+    ScoutRules rules;
+    il_reset(&rules);
+    feed(&rules, activated);
+    // First REQA to selected card (silent), then second REQA -> ATQA -> 3.3 us pause -> SELECT
+    CHECK(feed(&rules, RX_SHORT(0x26)) == 0);
+    CHECK(feed(&rules, RX_SHORT(0x26)) == 0);
+    CHECK((rules.unresolved & SCOUT_FILTER_BIT(ScoutFilterIlOtp1)) == 0);
+    feed(&rules, at(IL_ATQA, IL_ATQA_END));
+    feed(&rules, rf_pause_frame(33U, ScoutRfPauseAfterAtqa, 120U));
+    // Even with a short gap, direct <5 us pause after ATQA confirms OTP1
+    CHECK(
+        feed(&rules, at(IL_BLIND_SELECT, IL_ATQA_END + IL_NO_PAUSE_GAP)) ==
+        SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
+
+    // Also catches a <5 us pause after SAK right before AUTH
+    feed(&rules, activated);
+    feed(&rules, rf_pause_frame(28U, ScoutRfPauseAfterSak, 210U));
+    feed(&rules, IL_AUTH);
+
+    CHECK(rules.rf_pauses == 2U);
+    CHECK(rules.rf_pause_min_x10 == 28U);
+    CHECK(rules.rf_pause_max_x10 == 33U);
+    CHECK(rules.rf_pause_last_x10 == 28U);
+    CHECK(rules.rf_pause_log_count == 2U);
+    CHECK(rules.rf_pause_log[0].after == ScoutRfPauseAfterAtqa);
+    CHECK(rules.rf_pause_log[0].width_us_x10 == 33U);
+    CHECK(rules.rf_pause_log[0].offset_us == 120U);
+    CHECK(rules.rf_pause_log[0].has_next && rules.rf_pause_log[0].next_cmd == 0x93U);
+    CHECK(!rules.rf_pause_log[0].next_short);
+    CHECK(rules.rf_pause_log[1].after == ScoutRfPauseAfterSak);
+    CHECK(rules.rf_pause_log[1].width_us_x10 == 28U);
+    CHECK(rules.rf_pause_log[1].has_next && rules.rf_pause_log[1].next_cmd == 0x60U);
+}
+
 int main(void) {
     test_genuine_flow();
     test_second_hit_is_not_new();
@@ -1697,6 +1742,7 @@ int main(void) {
     test_il_otp2_unsure();
     test_il_otp2_unknown_on_wrong_keys();
     test_il_auth_steps();
+    test_il_rf_pause_direct();
 
     if(failures) {
         printf("%d check(s) failed\n", failures);

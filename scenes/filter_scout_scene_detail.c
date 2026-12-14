@@ -41,7 +41,107 @@ static void filter_scout_scene_detail_filter_scan(FilterScoutApp* app, ScoutFilt
                 scout_dump_version_ok(dump) ? "passes" : "fails");
         }
     }
+    if(filter == ScoutFilterIlOtp1 && rules->rf_pauses) {
+        furi_string_cat_printf(
+            app->text,
+            "Direct RF pause: %u.%u us (<5 us).\n",
+            rules->rf_pause_last_x10 / 10U,
+            rules->rf_pause_last_x10 % 10U);
+    }
     furi_string_cat_printf(app->text, "\n%s", scout_kb_filters[filter].text);
+}
+
+static void filter_scout_scene_detail_rf_cmd(
+    uint8_t cmd,
+    bool short_frame,
+    char* out,
+    size_t size) {
+    if(short_frame) {
+        if(cmd == 0x26U) {
+            strlcpy(out, "REQA", size);
+        } else if(cmd == 0x52U) {
+            strlcpy(out, "WUPA", size);
+        } else {
+            snprintf(out, size, "%02X(7)", cmd);
+        }
+        return;
+    }
+    switch(cmd) {
+    case 0x93U:
+    case 0x95U:
+    case 0x97U:
+        strlcpy(out, "SELECT", size);
+        break;
+    case 0x60U:
+    case 0x61U:
+        strlcpy(out, "AUTH", size);
+        break;
+    case 0x50U:
+        strlcpy(out, "HALT", size);
+        break;
+    case 0xE0U:
+        strlcpy(out, "RATS", size);
+        break;
+    default:
+        snprintf(out, size, "%02X", cmd);
+        break;
+    }
+}
+
+static void filter_scout_scene_detail_rf_pause(FilterScoutApp* app) {
+    const ScoutRules* rules = &app->rules;
+    furi_string_reset(app->text);
+    if(!rules->rf_pauses) {
+        const bool conclusive = scout_rules_verdict(rules) == ScoutVerdictOk;
+        furi_string_printf(
+            app->text,
+            conclusive ? "Not seen in %u polls (<5.0 us).\n" :
+                         "Not seen, " FILTER_SCOUT_INCOMPLETE ".\n",
+            rules->polls);
+    } else if(rules->rf_pause_min_x10 == rules->rf_pause_max_x10) {
+        furi_string_printf(
+            app->text,
+            "Seen x%u in %u polls: %u.%u us (<5.0 us).\n",
+            rules->rf_pauses,
+            rules->polls,
+            rules->rf_pause_min_x10 / 10U,
+            rules->rf_pause_min_x10 % 10U);
+    } else {
+        furi_string_printf(
+            app->text,
+            "Seen x%u in %u polls: %u.%u-%u.%u us (<5.0 us).\n",
+            rules->rf_pauses,
+            rules->polls,
+            rules->rf_pause_min_x10 / 10U,
+            rules->rf_pause_min_x10 % 10U,
+            rules->rf_pause_max_x10 / 10U,
+            rules->rf_pause_max_x10 % 10U);
+    }
+
+    for(size_t i = 0; i < rules->rf_pause_log_count; i++) {
+        const ScoutRfPause* p = &rules->rf_pause_log[i];
+        const char* after = p->after == ScoutRfPauseAfterAtqa ? "ATQA" : "SAK";
+        char next[12];
+        if(p->has_next) {
+            filter_scout_scene_detail_rf_cmd(p->next_cmd, p->next_short, next, sizeof(next));
+        } else {
+            strlcpy(next, "?", sizeof(next));
+        }
+        furi_string_cat_printf(
+            app->text,
+            "%u. %u.%uus: %s -> %s (+%uus)\n",
+            (unsigned)(i + 1U),
+            p->width_us_x10 / 10U,
+            p->width_us_x10 % 10U,
+            after,
+            next,
+            p->offset_us);
+    }
+
+    furi_string_cat_str(
+        app->text,
+        "\nIsolated <5 us RF carrier pauses caught on MISO in ST25R3916 Transparent Mode "
+        "(0xDC) after SAK and probe ATQA.");
 }
 
 static void filter_scout_scene_detail_other(FilterScoutApp* app) {
@@ -537,6 +637,9 @@ void filter_scout_scene_detail_on_enter(void* context) {
     } else if(page == FilterScoutPageOther) {
         title = "Other commands";
         filter_scout_scene_detail_other(app);
+    } else if(page == FilterScoutPageRfPause) {
+        title = "RF pause <5us";
+        filter_scout_scene_detail_rf_pause(app);
     } else if(page < FilterScoutPageAbout) {
         title = "Which tag?";
         furi_string_set_str(app->text, scout_kb_readers[page - FilterScoutPageTags].tags_text);
