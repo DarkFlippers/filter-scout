@@ -963,6 +963,20 @@ static void test_il_watched_and_missed(void) {
     CHECK(scout_rules_verdict(&rules) == ScoutVerdictOk);
 }
 
+// Footer chips: a space apart, "?" on the marked, cut at the buffer's end
+static void test_kb_chips(void) {
+    const uint32_t il = scout_rules_reader_filters(ScoutReaderIronLogic);
+    char out[40] = "Caught: ";
+    scout_kb_chips_cat(out, sizeof(out), il, SCOUT_FILTER_BIT(ScoutFilterIlOtp2));
+    CHECK(!strcmp(out, "Caught: EMU Gen1 OTP1 OTP2? MF3"));
+    char tiny[8] = "";
+    scout_kb_chips_cat(tiny, sizeof(tiny), il, 0);
+    CHECK(!strcmp(tiny, "EMU Gen"));
+    char none[4] = "";
+    scout_kb_chips_cat(none, sizeof(none), 0, il);
+    CHECK(!none[0]);
+}
+
 // MF3: a RATS to the selected SAK 08 card, not to an idle one, nor to an ISO 14443-4 card
 static void test_il_mf3_rats(void) {
     ScoutRules rules;
@@ -1659,6 +1673,7 @@ int main(void) {
     test_il_other_commands();
     test_il_watched_and_missed();
     test_il_mf3_rats();
+    test_kb_chips();
     test_nth_filter();
     test_il_short_frames_after_auth();
     test_il_frames_around_the_auth();

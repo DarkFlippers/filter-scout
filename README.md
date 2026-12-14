@@ -21,7 +21,7 @@ catch it (see [Test tag](#test-tag)).
 | **What it checks** | **One check in detail (OK)** |
 | ![Results, scrolled down: OTP 1 and OTP 2 unknown, MF3 seen once, in 5 polls, 2 of them full; Left scans again, Right opens the tags](screenshots/results.png) | ![OTP 2: seen once in 9 polls, then how the reader times the card's nonce](screenshots/otp2.png) |
 | **Tags that fit (Right)** | **A tag in detail (OK)** |
-| ![Tags: Zero, MF-3.2, MF-4 and more below; the footer lists the checks OTP1?, OTP2? and MF3](screenshots/tags.png) | ![Zero (Gen1): passes EMU, OTP1, OTP2 and MF3; fails Gen1, not run here](screenshots/tag.png) |
+| ![Tags: Zero, MF-3.2, MF-4 and more below; the footer lists the checks OTP1?, OTP2? and MF3](screenshots/tags.png) | ![Zero (Gen1): fails Gen1, not run here; passes EMU, OTP1, OTP2 and MF3](screenshots/tag.png) |
 | **Testing a tag on Iron Logic** | **Its results (OK)** |
 | ![Test tag done on an MF-3 (CUID): only the MF3 chip is filled (UID hidden)](screenshots/test.png) | ![Test tag results: OTP 1 passes, OTP 2 passes at +7, MF3 caught; footer Caught: MF3 (UID hidden)](screenshots/test_results.png) |
 | **Testing a tag on Vizit** | **Its results (OK)** |
@@ -125,8 +125,8 @@ Magic tags used to get past Iron Logic readers. Tags shows the short name; a tag
 The MF3 column comes from Proxmark3 timings of 14 tags against a reader, and from tapping the
 tags on it. Some OTP (FUID) batches fail MF3 and some pass: Tags marks it with `*` and counts it
 as a pass. OK on a tag opens its page: its full name, what its `*` means, then the filters it
-passes and fails. Tags lists a tag that fails a filter only when the reader skips that filter,
-so its page says `Fails: OTP1 (not run here)`.
+fails and passes, or `Passes every filter`. Tags lists a tag that fails a filter only when the
+reader skips that filter, so its page says `Fails: OTP1 (not run here)`.
 
 ## How to use
 
@@ -205,7 +205,7 @@ the field off.
    app knows that pass and fail the same filters. OK on a row opens what the tag answered, then
    what the app sent. **Left** tests again.
 
-A filter is `caught 1/3` (or `2/3`, `1/2`) when the tag failed only some of the runs that
+A filter shows `1/3` (or `2/3`, `1/2`) with a cross when the tag failed only some of the runs that
 counted: the reader may let it in only sometimes. A run counts only when the app selected the tag
 first and the NFC chip never failed, and a filter needs 2 such runs (the OTP write test needs its
 one run, and shows `?` in the cases above): with fewer it shows `?`.

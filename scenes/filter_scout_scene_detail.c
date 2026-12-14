@@ -89,7 +89,7 @@ static void
 }
 
 // A tag's page: its full name, what its "*" means, then the filters of its reader family it
-// passes and fails. The "*" is why the page was opened, so its reason comes before the fold
+// fails and passes. The "*" and the fails are why it is listed, so they come before the fold
 static void filter_scout_scene_detail_blank(FilterScoutApp* app, const ScoutBlank* blank) {
     const char* bracket = blank->alias ? blank->alias : blank->origin;
     furi_string_set_str(app->text, blank->name);
@@ -98,11 +98,15 @@ static void filter_scout_scene_detail_blank(FilterScoutApp* app, const ScoutBlan
         furi_string_cat_printf(app->text, "*\n* %s", scout_kb_readers[blank->reader].unsure_text);
     }
     const uint32_t filters = scout_rules_reader_filters(blank->reader);
-    filter_scout_scene_detail_names(app->text, "\nPasses: ", filters & blank->passes);
     const uint32_t fails = filters & ~blank->passes;
-    filter_scout_scene_detail_names(app->text, "\nFails: ", fails);
+    if(!fails) {
+        furi_string_cat_str(app->text, "\nPasses every filter");
+        return;
+    }
     // Tags lists a tag only when the scan saw the reader skip every filter it fails
-    if(fails) furi_string_cat_str(app->text, " (not run here)");
+    filter_scout_scene_detail_names(app->text, "\nFails: ", fails);
+    furi_string_cat_str(app->text, " (not run here)");
+    filter_scout_scene_detail_names(app->text, "\nPasses: ", filters & blank->passes);
 }
 
 #define FILTER_SCOUT_TAG_NFC_FAILED "This tag: unknown, NFC failed. Test again.\n"
@@ -379,7 +383,7 @@ static void filter_scout_scene_detail_tag_mf3(FilterScoutApp* app, const ScoutTa
     if(!scout_tag_mf3_testable(test)) {
         furi_string_printf(
             app->text,
-            "This tag: unknown: MF3 sends RATS only to SAK 08, and its SAK is %02X.\n",
+            "This tag: unknown. MF3 sends RATS only to SAK 08 tags, and its SAK is %02X.\n",
             test->card.sak);
     } else {
         furi_string_set_str(
@@ -388,7 +392,7 @@ static void filter_scout_scene_detail_tag_mf3(FilterScoutApp* app, const ScoutTa
                 "This tag: one sign differs, so it passes.\n" :
             score->outcome == ScoutTagCaught ?
                 "This tag: all three signs match, so it is caught.\n" :
-                "This tag: unknown: hold it still, test again.\n");
+                "This tag: unknown. Hold it still and test again.\n");
     }
 
     if(mf3.nt == ScoutTagSignUnknown) {
@@ -432,7 +436,7 @@ static void filter_scout_scene_detail_tag_mf3(FilterScoutApp* app, const ScoutTa
         mf3.rats_naks,
         mf3.rats_runs,
         filter_scout_scene_detail_sign(mf3.rats));
-    furi_string_cat_str(app->text, "Two mask steps a slot.\n");
+    furi_string_cat_str(app->text, "Mask steps run two a slot.\n");
 }
 
 static void filter_scout_scene_detail_tag_filter(FilterScoutApp* app, ScoutFilter filter) {

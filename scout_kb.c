@@ -1,5 +1,8 @@
 #include "scout_kb.h"
 
+#include <stdio.h>
+#include <string.h>
+
 #define SCOUT_TAGS_INTRO \
     "After a scan, Tags lists every tag that passes the filters the reader ran.\n\n"
 
@@ -145,20 +148,19 @@ const ScoutFilterInfo scout_kb_filters[ScoutFilterCount] = {
         {
             .chip = "MF3",
             .name = "MF3",
-            .text = "Right after the first SAK the reader sends RATS, then selects the card "
-                    "again. Later it times the card's answers: it rejects a card whose nT comes "
-                    "in slot +6 and whose READ data comes in slot +1, if the card also NAKed the "
-                    "RATS. MF-3 (CUID) and some OTP (FUID) blanks answer so; the others "
-                    "differ in at least one.\n"
+            .text = "To a card with SAK 08, right after the first SAK, the reader sends RATS, "
+                    "then selects the card again. Later it times the card's answers: it rejects "
+                    "a card whose nT comes in slot +6 and whose READ data comes in slot +1, if "
+                    "the card also NAKed the RATS. MF-3 (CUID) and some OTP (FUID) blanks "
+                    "answer so; the others differ in at least one.\n"
                     "The app spots the RATS. Its emulation sends the nT at +0, so MF3 lets it by.",
             .test_text = "The app takes the nT's slot from OTP 2, sends RATS 3 times, then READ "
-                         "with no AUTH. The clones MF3 rejects NAK that READ in slot +1, the "
-                         "slot of their READ data, so no key is needed. Caught when the nT is "
-                         "within a slot of +6 (the app can't time it closer), the NAK 4 in +1, "
-                         "and RATS got a NAK in any run.\n"
-                         "These signs come from Proxmark3 timings of 14 tags against the "
-                         "reader: a tag whose NAK and READ data come in different slots is "
-                         "misjudged, like an emulator set to send its READ data late.",
+                         "with no AUTH, so no key is needed: the clones MF3 rejects NAK it in "
+                         "slot +1, where their READ data comes. Caught when the nT is within a "
+                         "slot of +6, the NAK 4 in +1, and a RATS got a NAK. MF3 sends no RATS "
+                         "to a tag whose SAK isn't 08: unknown.\n"
+                         "From Proxmark3 timings of 14 tags; a tag with its NAK and READ data "
+                         "in different slots is misjudged.",
         },
 };
 
@@ -232,7 +234,7 @@ const char* const scout_kb_other_text =
 
 const char* const scout_kb_like_text =
     "Tags that pass and fail the same filters as this one. Only the filters it passed or "
-    "failed in every run count: a ? or a caught 1/3 leaves the filter out.";
+    "failed in every run count: a ? or a 2/3 leaves the filter out.";
 
 const char* const scout_kb_about_text =
     "Emulates a key from a .nfc dump and shows which anti-clone filters the reader runs on it, "
@@ -264,6 +266,22 @@ size_t scout_kb_count_behaving(ScoutReader reader, uint32_t passed, uint32_t cau
         count += scout_kb_blank_behaves(&scout_kb_blanks[i], reader, passed, caught);
     }
     return count;
+}
+
+void scout_kb_chips_cat(char* out, size_t size, uint32_t filters, uint32_t marked) {
+    size_t len = strlen(out);
+    const char* separator = "";
+    for(size_t i = 0; i < ScoutFilterCount && len < size; i++) {
+        if(!(filters & SCOUT_FILTER_BIT(i))) continue;
+        len += snprintf(
+            out + len,
+            size - len,
+            "%s%s%s",
+            separator,
+            scout_kb_filters[i].chip,
+            marked & SCOUT_FILTER_BIT(i) ? "?" : "");
+        separator = " ";
+    }
 }
 
 size_t scout_kb_nth_fitting(ScoutReader reader, uint32_t found, size_t n) {
