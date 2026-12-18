@@ -113,11 +113,28 @@ static void scout_engine_trace_callback(const NfcTraceEvent* event, void* contex
     if(frame.type == ScoutFrameTypeActivated && engine->xtx) scout_engine_xtx(engine);
 }
 
-// The chip's own path answers a plain AUTH, too late for +0, when the frame came after the wait:
-// its next nonce is encoded here, not in the short gap between the next select and its AUTH
+// Iron Logic's OTP 1 pause never reaches the chip, and the watch takes the SELECT after it: one
+// frame with all it saw, so OTP1 settles on the watch alone
+static void scout_engine_watch(ScoutEngine* engine) {
+    const ScoutWatchResult watch = scout_xtx_watch();
+    ScoutFrame frame = {
+        .type = ScoutFrameTypeWatch,
+        .len = sizeof(watch),
+        .bits = watch.bits,
+        .end = DWT->CYCCNT,
+    };
+    memcpy(frame.data, &watch, sizeof(watch));
+    scout_engine_queue(engine, &frame);
+}
+
 static NfcCommand scout_engine_mfc_callback(NfcGenericEvent event, void* context) {
     ScoutEngine* engine = context;
     const NfcCommand command = scout_mfc_run(event, engine->mfc);
+    // Right after the probe ATQA: OTP 1's pause comes ~70 us later
+    if(scout_mfc_take_probe_atqa(engine->mfc)) scout_engine_watch(engine);
+    // The chip's own path answers a plain AUTH, too late for +0, when the frame came after the
+    // wait: its next nonce is encoded here, not in the short gap between the next select and its
+    // AUTH
     scout_xtx_prepare(engine->xtx, scout_mfc_peek_nt(engine->mfc)->data);
     return command;
 }

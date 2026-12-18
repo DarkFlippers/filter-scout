@@ -1,6 +1,6 @@
 // Host test for the rules, no Flipper needed (see README for the build line).
 // Vizit frames are copied byte for byte from PM3 sniffs of a Vizit reader, CRC included; the
-// Iron Logic ones (IL_*) are made up, but for the OTP timings from a Flipper's trace.
+// Iron Logic ones (IL_*) are made up.
 
 #include "../scout_iso14443a.h"
 #include "../scout_kb.h"
@@ -86,11 +86,6 @@ static uint32_t feed(ScoutRules* rules, ScoutFrame f) {
 // Sent while the tag is halted: firmware with API 88.33 traces these
 static ScoutFrame unanswered(ScoutFrame f) {
     f.type = ScoutFrameTypeRxUnanswered;
-    return f;
-}
-
-static ScoutFrame at(ScoutFrame f, uint32_t end) {
-    f.end = end;
     return f;
 }
 
@@ -760,36 +755,44 @@ static void test_kb_tables(void) {
        0x71,         \
        0x96)
 
-// The emulation's ATQA end to blind SELECT end in 64 MHz cycles, from a Flipper's traces of one
-// reader: 6 polls with OTP1 and 8 with it off, each within 0.2 us
-#define IL_OTP1_GAP     (71943U)
-#define IL_NO_PAUSE_GAP (68319U)
-#define IL_ATQA_END     (1000U)
-// REQA end to ATQA end: FDT 86 us and a 2-byte ATQA ~189 us
-#define IL_REQA_TO_ATQA (17600U)
+static ScoutFrame il_watch_frame(ScoutWatchResult watch) {
+    return frame(ScoutFrameTypeWatch, watch.bits, (const uint8_t*)&watch, sizeof(watch));
+}
+
+// The watch after the ATQA, ScoutWatchResult's fields
+#define IL_WATCH(...) il_watch_frame((ScoutWatchResult){__VA_ARGS__})
+// OTP1's pause, 4.6 us wide on the pin 205 us before the SELECT
+#define IL_PAUSE                     \
+    IL_WATCH(                        \
+            .seen = ScoutWatchPause, \
+            .width_x10 = 46,         \
+            .before_us = 205,        \
+            .bits = 72,              \
+            .data = {0x93, 0x70})
+#define IL_NO_PAUSE IL_WATCH(.bits = 72, .data = {0x93, 0x70})
 
 static void il_reset(ScoutRules* rules) {
     scout_rules_reset(rules, ScoutReaderIronLogic, false, SCOUT_SAK_MFC_1K, true);
 }
 
-// A REQA to the selected card and the emulation's ATQA ending at atqa_end: the SELECT is next
-static void il_arm(ScoutRules* rules, uint32_t atqa_end) {
-    feed(rules, at(RX_SHORT(0x26), atqa_end - IL_REQA_TO_ATQA));
-    feed(rules, at(IL_ATQA, atqa_end));
+// The REQA the emulation answers, and its ATQA: the watch is next
+static void il_arm(ScoutRules* rules) {
+    feed(rules, RX_SHORT(0x26));
+    feed(rules, IL_ATQA);
 }
 
-// The SELECT gap cycles after the ATQA
-static uint32_t il_otp(ScoutRules* rules, uint32_t atqa_end, uint32_t gap) {
-    il_arm(rules, atqa_end);
-    return feed(rules, at(IL_BLIND_SELECT, atqa_end + gap));
+// IL_PAUSE: OTP1 on; IL_NO_PAUSE: the SELECT alone, OTP1 off
+static uint32_t il_watch(ScoutRules* rules, ScoutFrame watch) {
+    il_arm(rules);
+    return feed(rules, watch);
 }
 
-// EMU, Gen1 and OTP1, then the poll that authenticates and reads
+// Gen1 and OTP1, then the poll that authenticates and reads
 static void il_cycle(ScoutRules* rules) {
     feed(rules, activated);
     feed(rules, RX_SHORT(0x50));
     feed(rules, RX_SHORT(0x40));
-    il_otp(rules, IL_ATQA_END, IL_OTP1_GAP);
+    il_watch(rules, IL_PAUSE);
     feed(rules, activated);
     feed(rules, IL_AUTH);
     feed(rules, IL_NT);
@@ -803,14 +806,12 @@ static void test_il_full_cycle(void) {
     ScoutRules rules;
     il_reset(&rules);
     feed(&rules, activated);
-    CHECK(feed(&rules, RX_SHORT(0x50)) == SCOUT_FILTER_BIT(ScoutFilterIlEmu));
-    CHECK(feed(&rules, RX_SHORT(0x40)) == SCOUT_FILTER_BIT(ScoutFilterIlGen1));
-    // The REQA counts once the SELECT after it shows the pause
+    CHECK(feed(&rules, RX_SHORT(0x50)) == SCOUT_FILTER_BIT(ScoutFilterIlGen1));
+    CHECK(feed(&rules, RX_SHORT(0x40)) == 0);
+    // The REQA counts once the watch after the emulation's ATQA to it saw the pause
     CHECK(feed(&rules, RX_SHORT(0x26)) == 0);
-    feed(&rules, at(IL_ATQA, IL_ATQA_END));
-    CHECK(
-        feed(&rules, at(IL_BLIND_SELECT, IL_ATQA_END + IL_OTP1_GAP)) ==
-        SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
+    feed(&rules, IL_ATQA);
+    CHECK(feed(&rules, IL_PAUSE) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
     // The reader polls the idle card again
     feed(&rules, unanswered(RX_SHORT(0x26)));
     feed(&rules, activated);
@@ -821,7 +822,6 @@ static void test_il_full_cycle(void) {
     feed(&rules, IL_ENC_READ);
     feed(&rules, IL_ENC_WRITE);
 
-    CHECK(rules.hits[ScoutFilterIlEmu] == 1);
     CHECK(rules.hits[ScoutFilterIlGen1] == 1);
     CHECK(rules.hits[ScoutFilterIlOtp1] == 1);
     CHECK(rules.polls == 2);
@@ -835,9 +835,7 @@ static void test_il_full_cycle(void) {
     CHECK(strcmp(names[0], "OTP 2.0") == 0);
 
     // A reader without OTP1: OTP (FUID) and MF-8 come back
-    const uint32_t emu_gen1 = SCOUT_FILTER_BIT(ScoutFilterIlEmu) |
-                              SCOUT_FILTER_BIT(ScoutFilterIlGen1);
-    CHECK(fitting(ScoutReaderIronLogic, emu_gen1, names) == 7);
+    CHECK(fitting(ScoutReaderIronLogic, SCOUT_FILTER_BIT(ScoutFilterIlGen1), names) == 7);
     CHECK(strcmp(names[0], "OTP") == 0);
 }
 
@@ -846,7 +844,6 @@ static void test_il_cycles_count_each(void) {
     il_reset(&rules);
     il_cycle(&rules);
     il_cycle(&rules);
-    CHECK(rules.hits[ScoutFilterIlEmu] == 2);
     CHECK(rules.hits[ScoutFilterIlGen1] == 2);
     CHECK(rules.hits[ScoutFilterIlOtp1] == 2);
     CHECK(rules.checks == 2);
@@ -924,28 +921,13 @@ static void test_il_other_commands(void) {
 
 static void test_il_watched_and_missed(void) {
     ScoutRules rules;
-    // The OTP1 SELECT goes to an idle card: without unanswered frames it never shows
+    // The watch takes OTP1's pause and SELECT off the pins: older firmware sees them too
     scout_rules_reset(&rules, ScoutReaderIronLogic, false, SCOUT_SAK_MFC_1K, false);
-    CHECK(
-        scout_rules_watched(&rules) ==
-        (SCOUT_FILTER_BIT(ScoutFilterIlEmu) | SCOUT_FILTER_BIT(ScoutFilterIlGen1) |
-         SCOUT_FILTER_BIT(ScoutFilterIlMf3)));
-    feed(&rules, activated);
-    feed(&rules, RX_SHORT(0x50));
-    feed(&rules, IL_AUTH);
-    rules.dropped = 1;
-    CHECK(scout_rules_verdict(&rules) == ScoutVerdictMissedFrames);
-    feed(&rules, activated);
-    feed(&rules, RX_SHORT(0x40));
-    // The lost frame may still have been MF3's RATS
-    CHECK(scout_rules_verdict(&rules) == ScoutVerdictMissedFrames);
-    feed(&rules, activated);
-    feed(&rules, IL_RATS);
-    CHECK(scout_rules_verdict(&rules) == ScoutVerdictOk);
-
-    // With them, a lost frame may have been the OTP1 SELECT, until it shows
-    il_reset(&rules);
     CHECK(scout_rules_watched(&rules) == IL_BEFORE_OTP2);
+    CHECK(scout_rules_unseeable(&rules) == 0);
+
+    // A lost frame may have been a filter's not seen yet, until it shows
+    il_reset(&rules);
     feed(&rules, activated);
     feed(&rules, RX_SHORT(0x50));
     feed(&rules, RX_SHORT(0x40));
@@ -953,10 +935,11 @@ static void test_il_watched_and_missed(void) {
     rules.dropped = 1;
     CHECK(scout_rules_verdict(&rules) == ScoutVerdictMissedFrames);
     feed(&rules, activated);
-    il_otp(&rules, IL_ATQA_END, IL_NO_PAUSE_GAP);
+    il_watch(&rules, IL_NO_PAUSE);
     CHECK(scout_rules_verdict(&rules) == ScoutVerdictMissedFrames);
     feed(&rules, activated);
-    il_otp(&rules, IL_ATQA_END, IL_OTP1_GAP);
+    il_watch(&rules, IL_PAUSE);
+    // The lost frame may still have been MF3's RATS
     CHECK(scout_rules_verdict(&rules) == ScoutVerdictMissedFrames);
     feed(&rules, activated);
     feed(&rules, IL_RATS);
@@ -968,10 +951,10 @@ static void test_kb_chips(void) {
     const uint32_t il = scout_rules_reader_filters(ScoutReaderIronLogic);
     char out[40] = "Caught: ";
     scout_kb_chips_cat(out, sizeof(out), il, SCOUT_FILTER_BIT(ScoutFilterIlOtp2));
-    CHECK(!strcmp(out, "Caught: EMU Gen1 OTP1 OTP2? MF3"));
+    CHECK(!strcmp(out, "Caught: Gen1 OTP1 OTP2? MF3"));
     char tiny[8] = "";
     scout_kb_chips_cat(tiny, sizeof(tiny), il, 0);
-    CHECK(!strcmp(tiny, "EMU Gen"));
+    CHECK(!strcmp(tiny, "Gen1 OT"));
     char none[4] = "";
     scout_kb_chips_cat(none, sizeof(none), 0, il);
     CHECK(!none[0]);
@@ -1034,15 +1017,14 @@ static void test_nth_filter(void) {
     CHECK(scout_rules_nth_filter(vizit, 0) == ScoutFilterGen1);
     CHECK(scout_rules_nth_filter(vizit, 2) == ScoutFilterOtp);
     CHECK(scout_rules_nth_filter(vizit, 3) == ScoutFilterCount);
-    CHECK(scout_rules_nth_filter(il, 0) == ScoutFilterIlEmu);
-    CHECK(scout_rules_nth_filter(il, 1) == ScoutFilterIlGen1);
-    CHECK(scout_rules_nth_filter(il, 2) == ScoutFilterIlOtp1);
-    CHECK(scout_rules_nth_filter(il, 3) == ScoutFilterIlOtp2);
-    CHECK(scout_rules_nth_filter(il, 4) == ScoutFilterIlMf3);
-    CHECK(scout_rules_nth_filter(il, 5) == ScoutFilterCount);
+    CHECK(scout_rules_nth_filter(il, 0) == ScoutFilterIlGen1);
+    CHECK(scout_rules_nth_filter(il, 1) == ScoutFilterIlOtp1);
+    CHECK(scout_rules_nth_filter(il, 2) == ScoutFilterIlOtp2);
+    CHECK(scout_rules_nth_filter(il, 3) == ScoutFilterIlMf3);
+    CHECK(scout_rules_nth_filter(il, 4) == ScoutFilterCount);
 }
 
-// EMU, Gen1 and OTP1 come before the AUTH: a reader polling again without a HALT runs no OTP1
+// Gen1 and OTP1 come before the AUTH: a reader polling again without a HALT runs no OTP1
 static void test_il_short_frames_after_auth(void) {
     ScoutRules rules;
     il_reset(&rules);
@@ -1059,9 +1041,11 @@ static void test_il_short_frames_after_auth(void) {
     CHECK(rules.other_count == 1);
     CHECK(rules.other[0].cmd == 0x50 && rules.other[0].short_frame);
 
-    // The next poll runs the filters again
+    // Polling REQAs after the AUTH arm nothing
     feed(&rules, activated);
-    CHECK(il_otp(&rules, IL_ATQA_END, IL_OTP1_GAP) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
+    CHECK(rules.unresolved == 0);
+    // The next poll runs the filters again
+    CHECK(il_watch(&rules, IL_PAUSE) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
 }
 
 static void test_il_frames_around_the_auth(void) {
@@ -1133,8 +1117,8 @@ static void test_blank_fits_only_its_reader(void) {
     }
 }
 
-// Only HALT's first byte alone in 7 bits is the emulator filter: not a real HALT, not 8-bit 50
-static void test_il_emu_is_50_short_only(void) {
+// Only HALT's first byte alone in 7 bits is Gen1's: not a real HALT, not 8-bit 50
+static void test_il_gen1_is_50_short_only(void) {
     ScoutRules rules;
     il_reset(&rules);
     feed(&rules, activated);
@@ -1143,8 +1127,22 @@ static void test_il_emu_is_50_short_only(void) {
     CHECK(rules.garbled == 1);
     // To an idle card it is polling noise
     CHECK(feed(&rules, unanswered(RX_SHORT(0x50))) == 0);
-    CHECK(rules.hits[ScoutFilterIlEmu] == 0);
+    CHECK(rules.hits[ScoutFilterIlGen1] == 0);
     CHECK(scout_rules_found(&rules) == 0);
+}
+
+// The reader sends 50 and 40 for one check: either counts it, once a poll
+static void test_il_gen1_once_a_poll(void) {
+    ScoutRules rules;
+    il_reset(&rules);
+    feed(&rules, activated);
+    CHECK(feed(&rules, RX_SHORT(0x40)) == SCOUT_FILTER_BIT(ScoutFilterIlGen1));
+    CHECK(feed(&rules, RX_SHORT(0x50)) == 0);
+    CHECK(rules.hits[ScoutFilterIlGen1] == 1);
+    feed(&rules, activated);
+    feed(&rules, RX_SHORT(0x50));
+    CHECK(rules.hits[ScoutFilterIlGen1] == 2);
+    CHECK(rules.other_count == 0);
 }
 
 static void test_il_gen1_after_auth(void) {
@@ -1188,12 +1186,10 @@ static void test_tags_row_to_blank(void) {
     CHECK(row1 < scout_kb_blanks_count && strcmp(scout_kb_blanks[row1].name, "OTP 2.0") == 0);
 }
 
-// EMU stops no tag, Gen1 stops Zero, OTP1 stops OTP and MF-8, OTP2 stops OTP 2.0, MF3 stops MF-3
+// Gen1 stops Zero, OTP1 stops OTP and MF-8, OTP2 stops OTP 2.0, MF3 stops MF-3
 static void test_il_blanks_per_filter(void) {
     const char* names[NAMES_MAX];
-    size_t n = fitting(ScoutReaderIronLogic, SCOUT_FILTER_BIT(ScoutFilterIlEmu), names);
-    CHECK(names_are(names, n, "Zero|OTP|MF-8|OTP 2.0|MF-3|MF-3.2|MF-4|Gen4"));
-    n = fitting(ScoutReaderIronLogic, SCOUT_FILTER_BIT(ScoutFilterIlGen1), names);
+    size_t n = fitting(ScoutReaderIronLogic, SCOUT_FILTER_BIT(ScoutFilterIlGen1), names);
     CHECK(names_are(names, n, "OTP|MF-8|OTP 2.0|MF-3|MF-3.2|MF-4|Gen4"));
     n = fitting(ScoutReaderIronLogic, SCOUT_FILTER_BIT(ScoutFilterIlOtp1), names);
     CHECK(names_are(names, n, "Zero|OTP 2.0|MF-3|MF-3.2|MF-4|Gen4"));
@@ -1205,37 +1201,60 @@ static void test_il_blanks_per_filter(void) {
     CHECK(names_are(names, n, "MF-3.2|MF-4|Gen4"));
 }
 
-// The pause only delays the SELECT: 25 us of jitter either way, or a counter wrap, keep the
-// verdict. Without the pause (OTP1 off) the REQA is a probe this app does not know yet
-static void test_il_otp1_by_timing(void) {
-    static const struct {
-        uint32_t atqa_end;
-        uint32_t gap;
-        bool otp1;
-    } cases[] = {
-        {IL_ATQA_END, IL_NO_PAUSE_GAP, false},
-        {IL_ATQA_END, IL_NO_PAUSE_GAP + 1600U, false},
-        {IL_ATQA_END, IL_OTP1_GAP, true},
-        {IL_ATQA_END, IL_OTP1_GAP - 1600U, true},
-        {UINT32_MAX - 1000U, IL_NO_PAUSE_GAP, false},
-        {UINT32_MAX - 1000U, IL_OTP1_GAP, true},
-        // The threshold before the wrap, the SELECT after it
-        {UINT32_MAX - 71000U, IL_OTP1_GAP, true},
-        // Far from 0: the gap counts, not the SELECT's own stamp
-        {0x80000000U, IL_NO_PAUSE_GAP, false},
-        {0x80000000U, IL_OTP1_GAP, true},
+// The pause counts, whatever came before the ATQA: OTP 1 alone sends a REQA the selected card
+// ignores, then the one the emulation answers; with Gen1 on, 50 and 40 replace the first
+static void test_il_otp1_by_pause(void) {
+    ScoutRules rules;
+    il_reset(&rules);
+    feed(&rules, activated);
+    feed(&rules, RX_SHORT(0x26));
+    feed(&rules, RX_SHORT(0x26));
+    const uint32_t commands = rules.commands;
+    CHECK(il_watch(&rules, IL_PAUSE) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
+    CHECK(rules.otp1_last.seen == ScoutWatchPause);
+    CHECK(rules.otp1_last.width_x10 == 46 && rules.otp1_last.before_us == 205);
+    CHECK(rules.unresolved == 0 && rules.other_count == 0);
+    // The REQA: the ATQA is the emulation's, the watch's SELECT followed that REQA
+    CHECK(rules.commands == commands + 1U);
+
+    il_reset(&rules);
+    feed(&rules, activated);
+    feed(&rules, RX_SHORT(0x50));
+    feed(&rules, RX_SHORT(0x40));
+    CHECK(il_watch(&rules, IL_PAUSE) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
+    CHECK(rules.unresolved == 0 && rules.other_count == 0);
+
+    // No pause: the REQA is a probe this app does not know yet
+    il_reset(&rules);
+    feed(&rules, activated);
+    feed(&rules, RX_SHORT(0x26));
+    CHECK(il_watch(&rules, IL_NO_PAUSE) == 0);
+    CHECK(rules.unresolved == 0 && rules.other_count == 1);
+    CHECK(rules.other[0].cmd == 0x26 && rules.other[0].short_frame);
+    CHECK(scout_rules_watched(&rules) & SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
+
+    // The pause decides, whatever came after it
+    const ScoutFrame after_pause[] = {
+        IL_WATCH(.seen = ScoutWatchPause, .width_x10 = 46),
+        IL_WATCH(.seen = ScoutWatchPause, .width_x10 = 46, .bits = 16, .data = {0x93, 0x20}),
     };
-    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        ScoutRules rules;
+    for(size_t i = 0; i < sizeof(after_pause) / sizeof(after_pause[0]); i++) {
         il_reset(&rules);
         feed(&rules, activated);
-        const uint32_t found = il_otp(&rules, cases[i].atqa_end, cases[i].gap);
-        const uint32_t want = cases[i].otp1 ? SCOUT_FILTER_BIT(ScoutFilterIlOtp1) : 0;
-        if(found != want) printf("  case %zu\n", i);
-        CHECK(found == want);
-        CHECK(rules.other_count == !cases[i].otp1);
-        if(!cases[i].otp1) CHECK(rules.other[0].cmd == 0x26 && rules.other[0].short_frame);
+        feed(&rules, RX_SHORT(0x26));
+        CHECK(il_watch(&rules, after_pause[i]) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
     }
+    // A later SELECT with no pause keeps the pause on OTP 1's page
+    CHECK(il_watch(&rules, IL_NO_PAUSE) == 0);
+    CHECK(rules.otp1_last.seen == ScoutWatchPause && rules.otp1_last.width_x10 == 46);
+}
+
+// Vizit never gets a watch, and one changes nothing
+static void test_vizit_ignores_watch(void) {
+    ScoutRules rules;
+    vizit_reset(&rules);
+    CHECK(feed(&rules, IL_PAUSE) == 0);
+    CHECK(rules.commands == 0 && scout_rules_found(&rules) == 0 && rules.unresolved == 0);
 }
 
 // No REQA, nothing to settle
@@ -1243,15 +1262,17 @@ static void test_il_otp1_needs_reqa(void) {
     ScoutRules rules;
     il_reset(&rules);
     feed(&rules, activated);
-    feed(&rules, at(IL_ATQA, 0U));
-    CHECK(feed(&rules, at(IL_BLIND_SELECT, IL_OTP1_GAP)) == 0);
+    feed(&rules, IL_ATQA);
+    CHECK(feed(&rules, IL_PAUSE) == 0);
+    CHECK(feed(&rules, IL_BLIND_SELECT) == 0);
     CHECK(rules.unresolved == 0 && rules.other_count == 0);
+    CHECK(rules.otp1_last.seen == ScoutWatchNone);
 }
 
 static void il_reqa(ScoutRules* rules) {
     il_reset(rules);
     feed(rules, activated);
-    il_arm(rules, IL_ATQA_END);
+    il_arm(rules);
 }
 
 // OTP1 unknown rather than "no", and the REQA no probe of its own
@@ -1260,42 +1281,50 @@ static bool il_otp1_unknown(const ScoutRules* rules) {
            !(scout_rules_watched(rules) & SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
 }
 
-// Only a SELECT with the whole UID right after the REQA and its ATQA settles OTP1
+// Only the watch after the REQA's ATQA settles OTP1: its pause, or a SELECT with the whole UID
 static void test_il_otp1_unresolved(void) {
     ScoutRules rules;
-    // Anticollision, however late, and it spends the REQA
+    // A pause alone of another width, nothing, another frame, the next cascade level, an
+    // anticollision, a SELECT too long, the pins unread
+    const ScoutFrame watches[] = {
+        IL_WATCH(.seen = ScoutWatchStray, .width_x10 = 92, .bits = 72, .data = {0x93, 0x70}),
+        IL_WATCH(.bits = 0),
+        IL_WATCH(.bits = 32, .data = {0x50, 0x00}),
+        IL_WATCH(.bits = 72, .data = {0x95, 0x70}),
+        IL_WATCH(.bits = 16, .data = {0x93, 0x20}),
+        IL_WATCH(.bits = 80, .data = {0x93, 0x70}),
+        IL_WATCH(.seen = ScoutWatchBroken),
+    };
+    for(size_t i = 0; i < sizeof(watches) / sizeof(watches[0]); i++) {
+        il_reqa(&rules);
+        CHECK(feed(&rules, watches[i]) == 0);
+        CHECK(il_otp1_unknown(&rules) && rules.other_count == 0);
+        CHECK(rules.garbled == 0 && !rules.pass_unsure);
+        // Only an unread pin says so on OTP 1's page
+        CHECK(rules.otp1_unread == (i == sizeof(watches) / sizeof(watches[0]) - 1U));
+        CHECK(rules.otp1_last.seen != ScoutWatchBroken);
+    }
     il_reqa(&rules);
-    CHECK(feed(&rules, at(unanswered(RX(0x93, 0x20)), IL_ATQA_END + IL_OTP1_GAP)) == 0);
-    CHECK(il_otp1_unknown(&rules) && rules.other_count == 0);
-    CHECK(feed(&rules, at(IL_BLIND_SELECT, IL_ATQA_END + 2U * IL_OTP1_GAP)) == 0);
-    // A new poll: firmware without unanswered frames never shows the SELECT
+    feed(&rules, watches[0]);
+    CHECK(rules.otp1_last.seen == ScoutWatchStray && rules.otp1_last.width_x10 == 92);
+    // No watch by the next poll: the chip's own SELECT, as when the watch frame was lost
     il_reqa(&rules);
+    CHECK(feed(&rules, IL_BLIND_SELECT) == 0);
     feed(&rules, activated);
     CHECK(il_otp1_unknown(&rules) && rules.other_count == 0);
-    CHECK(feed(&rules, at(IL_BLIND_SELECT, IL_ATQA_END + IL_OTP1_GAP)) == 0);
     // Another command, which still shows as one
     il_reqa(&rules);
     feed(&rules, RX_CRC(0x30, 0x04));
+    feed(&rules, activated);
     CHECK(il_otp1_unknown(&rules) && rules.other_count == 1 && rules.other[0].cmd == 0x30);
-    // A short frame
-    il_reqa(&rules);
-    CHECK(feed(&rules, RX_SHORT(0x50)) == SCOUT_FILTER_BIT(ScoutFilterIlEmu));
-    CHECK(rules.unresolved == SCOUT_FILTER_BIT(ScoutFilterIlOtp1) && rules.other_count == 0);
-    // A later cascade level
-    il_reqa(&rules);
-    const ScoutFrame cl2 = unanswered(RX_CRC(0x95, 0x70, 0xDE, 0xAD, 0xBE, 0xEF, 0x22));
-    CHECK(feed(&rules, at(cl2, IL_ATQA_END + IL_OTP1_GAP)) == 0);
-    CHECK(il_otp1_unknown(&rules) && rules.other_count == 0);
-    // No ATQA to time from, even with an old one on record
+    // After an earlier "no" too; one OTP1 settles it
     il_reset(&rules);
     feed(&rules, activated);
-    il_otp(&rules, IL_ATQA_END, IL_NO_PAUSE_GAP);
+    il_watch(&rules, IL_NO_PAUSE);
     feed(&rules, RX_SHORT(0x26));
-    CHECK(feed(&rules, at(IL_BLIND_SELECT, IL_ATQA_END + IL_OTP1_GAP)) == 0);
-    CHECK(il_otp1_unknown(&rules) && rules.other_count == 1);
-    // One OTP1 settles it
     feed(&rules, activated);
-    CHECK(il_otp(&rules, IL_ATQA_END, IL_OTP1_GAP) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
+    CHECK(il_otp1_unknown(&rules) && rules.other_count == 1);
+    CHECK(il_watch(&rules, IL_PAUSE) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
     CHECK(scout_rules_watched(&rules) == IL_BEFORE_OTP2);
 }
 
@@ -1304,10 +1333,10 @@ static void test_il_polling_reqa_is_no_otp(void) {
     ScoutRules rules;
     il_reset(&rules);
     feed(&rules, activated);
-    CHECK(il_otp(&rules, IL_ATQA_END, IL_OTP1_GAP) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
+    CHECK(il_watch(&rules, IL_PAUSE) == SCOUT_FILTER_BIT(ScoutFilterIlOtp1));
     feed(&rules, unanswered(RX_SHORT(0x26)));
     feed(&rules, unanswered(RX(0x93, 0x20)));
-    feed(&rules, at(IL_BLIND_SELECT, IL_ATQA_END + 3U * IL_OTP1_GAP));
+    feed(&rules, IL_BLIND_SELECT);
     feed(&rules, activated);
     CHECK(rules.hits[ScoutFilterIlOtp1] == 1);
     CHECK(rules.unresolved == 0 && scout_rules_others(&rules) == 0);
@@ -1317,12 +1346,12 @@ static void test_il_polling_reqa_is_no_otp(void) {
 static void test_tags_count_unseen_checks(void) {
     ScoutRules rules;
     const char* names[NAMES_MAX];
-    // Old firmware: Iron Logic's OTP1 may run unseen, and a REQA with no pause can't show either
+    // No pause or SELECT after the ATQA: OTP1 may have run, so its REQA can't show either
     scout_rules_reset(&rules, ScoutReaderIronLogic, false, SCOUT_SAK_MFC_1K, false);
     feed(&rules, activated);
     feed(&rules, RX_SHORT(0x50));
     feed(&rules, RX_SHORT(0x40));
-    il_arm(&rules, IL_ATQA_END);
+    il_arm(&rules);
     feed(&rules, activated);
     feed(&rules, IL_AUTH);
     CHECK(scout_rules_verdict(&rules) == ScoutVerdictOk);
@@ -1342,8 +1371,7 @@ static void test_tags_count_unseen_checks(void) {
     feed(&rules, IL_AUTH);
     CHECK(
         scout_rules_may_check(&rules) ==
-        (SCOUT_FILTER_BIT(ScoutFilterIlEmu) | SCOUT_FILTER_BIT(ScoutFilterIlGen1) |
-         SCOUT_FILTER_BIT(ScoutFilterIlOtp2)));
+        (SCOUT_FILTER_BIT(ScoutFilterIlGen1) | SCOUT_FILTER_BIT(ScoutFilterIlOtp2)));
     CHECK(fitting(ScoutReaderIronLogic, scout_rules_may_check(&rules), names) == 6);
     CHECK(strcmp(names[0], "OTP") == 0);
     // Vizit's Gen1 unseen changes nothing: every Vizit blank passes it
@@ -1373,7 +1401,7 @@ static void il_pass(ScoutRules* rules) {
     feed(rules, activated);
     feed(rules, RX_SHORT(0x50));
     feed(rules, RX_SHORT(0x40));
-    il_otp(rules, IL_ATQA_END, IL_OTP1_GAP);
+    il_watch(rules, IL_PAUSE);
     il_auth_poll(rules, 56, true);
     il_auth_poll(rules, 0, true);
     il_auth_poll(rules, 4, true);
@@ -1582,7 +1610,7 @@ static void test_il_otp2_unknown_on_wrong_keys(void) {
     feed(&rules, activated);
     feed(&rules, RX_SHORT(0x50));
     feed(&rules, RX_SHORT(0x40));
-    il_otp(&rules, IL_ATQA_END, IL_OTP1_GAP);
+    il_watch(&rules, IL_PAUSE);
     il_auth_poll(&rules, 56, false);
     // It selects the card again, then tries the next sector: nothing more to learn
     feed(&rules, activated);
@@ -1680,12 +1708,14 @@ int main(void) {
     test_il_done();
     test_done_other_verdicts();
     test_blank_fits_only_its_reader();
-    test_il_emu_is_50_short_only();
+    test_il_gen1_is_50_short_only();
+    test_il_gen1_once_a_poll();
     test_il_gen1_after_auth();
     test_il_blanks_per_filter();
     test_tags_row_to_blank();
-    test_il_otp1_by_timing();
+    test_il_otp1_by_pause();
     test_il_otp1_needs_reqa();
+    test_vizit_ignores_watch();
     test_il_otp1_unresolved();
     test_il_polling_reqa_is_no_otp();
     test_tags_count_unseen_checks();

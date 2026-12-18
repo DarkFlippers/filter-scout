@@ -18,6 +18,11 @@ static void filter_scout_scene_detail_filter_scan(FilterScoutApp* app, ScoutFilt
             why = rules->pass_unsure ? "An AUTH did not go through at +0, or a frame was lost: "
                                        "scan again with your card's dump." :
                                        "The reader's pass did not finish: scan again.";
+        } else if(filter == ScoutFilterIlOtp1) {
+            why = rules->otp1_unread ?
+                      "The app could not read the field after the ATQA: scan again." :
+                      "Neither OTP 1's pause nor a SELECT without one came after the ATQA: scan "
+                      "again.";
         } else if(filter == ScoutFilterIlMf3 && !scout_rules_mf3_visible(rules)) {
             why = "MF3 is seen only with a SAK 08 dump, and yours is not: scan with one.";
         }
@@ -28,6 +33,20 @@ static void filter_scout_scene_detail_filter_scan(FilterScoutApp* app, ScoutFilt
         furi_string_set_str(app->text, "This reader: not seen, " FILTER_SCOUT_INCOMPLETE ".\n");
     }
 
+    const ScoutWatchResult* pause = &rules->otp1_last;
+    if(filter == ScoutFilterIlOtp1 && pause->seen != ScoutWatchNone) {
+        furi_string_cat_printf(
+            app->text,
+            "Last pause alone: %u.%u us wide%s",
+            pause->width_x10 / 10U,
+            pause->width_x10 % 10U,
+            pause->seen == ScoutWatchStray ? ", not OTP 1's 0.5-8 us" : "");
+        if(pause->before_us) {
+            furi_string_cat_printf(
+                app->text, ", %u us before the reader's next frame", pause->before_us);
+        }
+        furi_string_cat_str(app->text, ".\n");
+    }
     if(filter == ScoutFilterVersion) {
         const ScoutDump* dump = scout_engine_get_dump(app->engine);
         if(!dump->has_version) {
@@ -75,7 +94,7 @@ static void filter_scout_scene_detail_other(FilterScoutApp* app) {
     furi_string_cat_printf(app->text, "\n%s", scout_kb_other_text);
 }
 
-// "\nPasses: EMU, Gen1": chip names keep it to one line. Nothing when there are none
+// "\nPasses: Gen1, OTP1": chip names keep it to one line. Nothing when there are none
 static void
     filter_scout_scene_detail_names(FuriString* text, const char* label, uint32_t filters) {
     if(!filters) return;
@@ -287,7 +306,7 @@ static void filter_scout_scene_detail_tag_otp1(FilterScoutApp* app, const ScoutT
         const ScoutTagPauseRun* run = &test->otp1[score->first_fail];
         char why[40];
         if(!run->atqa) {
-            strlcpy(why, "no ATQA to the REQA", sizeof(why));
+            strlcpy(why, "no ATQA to either REQA", sizeof(why));
         } else if(run->sak.reply == ScoutTagReplyError) {
             strlcpy(why, "a broken frame after the pause", sizeof(why));
         } else if(scout_tag_frame_answered(&run->sak)) {
@@ -450,9 +469,6 @@ static void filter_scout_scene_detail_tag_filter(FilterScoutApp* app, ScoutFilte
         break;
     case ScoutFilterOtp:
         filter_scout_scene_detail_tag_otp(app);
-        break;
-    case ScoutFilterIlEmu:
-        filter_scout_scene_detail_tag_short(app, app->tag.emu, &score);
         break;
     case ScoutFilterIlGen1:
         filter_scout_scene_detail_tag_short(app, app->tag.il_gen1, &score);

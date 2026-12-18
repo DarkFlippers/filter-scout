@@ -7,9 +7,8 @@
 #define SCOUT_CHIP_TOP    (52)
 #define SCOUT_CHIP_GAP    (1)
 #define SCOUT_CHIP_HEIGHT (12)
-// Each side of the label in the frame: at 2, Iron Logic's five overflow 128 px even without "?"
+// Each side of the label in the frame, at least: the chips share out the rest of the row
 #define SCOUT_CHIP_PAD    (1)
-#define SCOUT_CHIP_LABEL  (8)
 #define SCOUT_DIVIDER_X   (58)
 #define SCOUT_TEXT_X      (63)
 
@@ -102,16 +101,7 @@ static void scout_scan_draw_reader(Canvas* canvas, uint8_t waves) {
     }
 }
 
-// As wide as the chip's label, with its "?" if marked: an even share leaves "OTP2?"
-// touching its frame
-static int32_t
-    scout_scan_chip_min_width(Canvas* canvas, const ScoutFilterInfo* info, bool marked) {
-    char label[SCOUT_CHIP_LABEL];
-    snprintf(label, sizeof(label), "%s%s", info->chip, marked ? "?" : "");
-    return canvas_string_width(canvas, label) + 2 * (1 + SCOUT_CHIP_PAD);
-}
-
-// Every other pixel of the frame: "?" when the row has no room for one
+// Every other pixel of the frame
 static void scout_scan_draw_dotted(Canvas* canvas, int32_t x, int32_t width) {
     const int32_t bottom = SCOUT_CHIP_TOP + SCOUT_CHIP_HEIGHT - 1;
     for(int32_t i = x + 2; i < x + width - 2; i += 2) {
@@ -124,29 +114,25 @@ static void scout_scan_draw_dotted(Canvas* canvas, int32_t x, int32_t width) {
     }
 }
 
-// Filled once the reader ran the filter, or the filter caught the tag; "?", or a dotted frame
-// when marked is off, while it can't tell. No count: the chips leave no room, and Results has it
+// Filled once the reader ran the filter, or the filter caught the tag; dotted while it can't
+// tell. No count: the chips leave no room, and Results has it
 static void scout_scan_draw_chip(
     Canvas* canvas,
     int32_t x,
     int32_t width,
     const ScoutFilterInfo* info,
     bool hit,
-    bool watched,
-    bool marked) {
-    char label[SCOUT_CHIP_LABEL];
-    const bool unknown = !hit && !watched;
-    snprintf(label, sizeof(label), "%s%s", info->chip, unknown && marked ? "?" : "");
+    bool watched) {
     if(hit) {
         canvas_draw_rbox(canvas, x, SCOUT_CHIP_TOP, width, SCOUT_CHIP_HEIGHT, 3);
         canvas_set_color(canvas, ColorWhite);
-    } else if(unknown && !marked) {
+    } else if(!watched) {
         scout_scan_draw_dotted(canvas, x, width);
     } else {
         canvas_draw_rframe(canvas, x, SCOUT_CHIP_TOP, width, SCOUT_CHIP_HEIGHT, 3);
     }
     canvas_draw_str_aligned(
-        canvas, x + width / 2, SCOUT_CHIP_TOP + 9, AlignCenter, AlignBottom, label);
+        canvas, x + width / 2, SCOUT_CHIP_TOP + 9, AlignCenter, AlignBottom, info->chip);
     canvas_set_color(canvas, ColorBlack);
 }
 
@@ -202,21 +188,16 @@ static void scout_scan_draw(Canvas* canvas, void* data) {
     }
 
     // The chips share the row: each gets its label's width and an even share of the rest, the
-    // last whatever the division leaves. Iron Logic's five fit only without their "?"
+    // last whatever the division leaves. Iron Logic's four take 99 of 128 px
     const int32_t chips = __builtin_popcount(model->filters);
     if(!chips) return;
     int32_t min_width[ScoutFilterCount];
-    int32_t spare = 0;
-    bool marked = true;
-    for(size_t pass = 0; pass < 2; pass++) {
-        spare = 128 + SCOUT_CHIP_GAP;
-        for(size_t i = 0; i < ScoutFilterCount; i++) {
-            if(!(model->filters & SCOUT_FILTER_BIT(i))) continue;
-            min_width[i] = scout_scan_chip_min_width(canvas, &scout_kb_filters[i], marked);
-            spare -= min_width[i] + SCOUT_CHIP_GAP;
-        }
-        if(spare >= 0) break;
-        marked = false;
+    int32_t spare = 128 + SCOUT_CHIP_GAP;
+    for(size_t i = 0; i < ScoutFilterCount; i++) {
+        if(!(model->filters & SCOUT_FILTER_BIT(i))) continue;
+        min_width[i] =
+            canvas_string_width(canvas, scout_kb_filters[i].chip) + 2 * (1 + SCOUT_CHIP_PAD);
+        spare -= min_width[i] + SCOUT_CHIP_GAP;
     }
     int32_t x = 0;
     int32_t left = chips;
@@ -229,8 +210,7 @@ static void scout_scan_draw(Canvas* canvas, void* data) {
             width,
             &scout_kb_filters[i],
             status->hits[i],
-            status->watched & SCOUT_FILTER_BIT(i),
-            marked);
+            status->watched & SCOUT_FILTER_BIT(i));
         x += width + SCOUT_CHIP_GAP;
     }
 }

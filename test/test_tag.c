@@ -67,7 +67,6 @@ static ScoutTagTest il_genuine(void) {
     test.reader = ScoutReaderIronLogic;
     test.card.sak = SCOUT_SAK_MFC_1K;
     for(size_t i = 0; i < SCOUT_TAG_RUNS; i++) {
-        test.emu[i] = (ScoutTagRun){.selected = true, .reply = SILENT};
         test.il_gen1[i] = (ScoutTagRun){.selected = true, .reply = SILENT};
         test.otp1[i] = (ScoutTagPauseRun){
             .selected = true,
@@ -131,9 +130,8 @@ static void test_filters_follow_the_reader(void) {
     ScoutTagTest test = il_genuine();
     CHECK(
         scout_tag_filters(&test) ==
-        (SCOUT_FILTER_BIT(ScoutFilterIlEmu) | SCOUT_FILTER_BIT(ScoutFilterIlGen1) |
-         SCOUT_FILTER_BIT(ScoutFilterIlOtp1) | SCOUT_FILTER_BIT(ScoutFilterIlOtp2) |
-         SCOUT_FILTER_BIT(ScoutFilterIlMf3)));
+        (SCOUT_FILTER_BIT(ScoutFilterIlGen1) | SCOUT_FILTER_BIT(ScoutFilterIlOtp1) |
+         SCOUT_FILTER_BIT(ScoutFilterIlOtp2) | SCOUT_FILTER_BIT(ScoutFilterIlMf3)));
     CHECK(scout_tag_score(&test, ScoutFilterGen1).outcome == ScoutTagUnknown);
     test = vizit_genuine();
     CHECK(scout_tag_filters(&test) == VIZIT_ALL);
@@ -146,12 +144,12 @@ static void test_filters_follow_the_reader(void) {
 
 static void test_genuine_passes_all(void) {
     const ScoutTagTest test = il_genuine();
-    for(size_t i = ScoutFilterIlEmu; i <= ScoutFilterIlMf3; i++) {
+    for(size_t i = ScoutFilterIlGen1; i <= ScoutFilterIlMf3; i++) {
         const ScoutTagScore score = scout_tag_score(&test, i);
         CHECK(score.outcome == ScoutTagPass);
         CHECK(score.k == score.n);
     }
-    CHECK(scout_tag_score(&test, ScoutFilterIlEmu).n == SCOUT_TAG_RUNS);
+    CHECK(scout_tag_score(&test, ScoutFilterIlGen1).n == SCOUT_TAG_RUNS);
     CHECK(scout_tag_slot(&test.nt) == 6);
     CHECK(scout_tag_slot(&test.sak) == 0);
     CHECK(scout_tag_sees_pause(&test).outcome == ScoutTagPass);
@@ -182,29 +180,29 @@ static void test_gen1_ack_is_caught(void) {
 
 static void test_mixed_names_first_failure(void) {
     ScoutTagTest test = il_genuine();
-    test.emu[1].reply = NAK;
-    const ScoutTagScore score = scout_tag_score(&test, ScoutFilterIlEmu);
+    test.il_gen1[1].reply = NAK;
+    const ScoutTagScore score = scout_tag_score(&test, ScoutFilterIlGen1);
     CHECK(score.outcome == ScoutTagMixed);
     CHECK(score.k == 2 && score.n == 3);
     CHECK(score.first_fail == 1);
-    // A mixed score is left out of the match, so EMU no longer rules any tag out
+    // A mixed score is left out of the match, so Gen1 no longer rules Zero out
     uint32_t passed = 0;
     uint32_t caught = 0;
     scout_tag_split(&test, &passed, &caught);
-    CHECK(!(passed & SCOUT_FILTER_BIT(ScoutFilterIlEmu)));
-    CHECK(!(caught & SCOUT_FILTER_BIT(ScoutFilterIlEmu)));
+    CHECK(!(passed & SCOUT_FILTER_BIT(ScoutFilterIlGen1)));
+    CHECK(!(caught & SCOUT_FILTER_BIT(ScoutFilterIlGen1)));
 }
 
 static void test_error_reply_counts_as_an_answer(void) {
     ScoutTagTest test = il_genuine();
-    test.emu[2].reply = (ScoutTagFrame){.reply = ScoutTagReplyError};
-    CHECK(scout_tag_score(&test, ScoutFilterIlEmu).outcome == ScoutTagMixed);
+    test.il_gen1[2].reply = (ScoutTagFrame){.reply = ScoutTagReplyError};
+    CHECK(scout_tag_score(&test, ScoutFilterIlGen1).outcome == ScoutTagMixed);
     // A chip failure is no answer, and the run doesn't count, hal_fail or not
-    test.emu[2].reply = (ScoutTagFrame){.reply = ScoutTagReplyFail};
-    ScoutTagScore score = scout_tag_score(&test, ScoutFilterIlEmu);
+    test.il_gen1[2].reply = (ScoutTagFrame){.reply = ScoutTagReplyFail};
+    ScoutTagScore score = scout_tag_score(&test, ScoutFilterIlGen1);
     CHECK(score.outcome == ScoutTagPass && score.n == 2);
-    test.emu[2].hal_fail = true;
-    score = scout_tag_score(&test, ScoutFilterIlEmu);
+    test.il_gen1[2].hal_fail = true;
+    score = scout_tag_score(&test, ScoutFilterIlGen1);
     CHECK(score.outcome == ScoutTagPass && score.n == 2);
 }
 
@@ -334,7 +332,7 @@ static void test_unknown_left_out_of_split(void) {
     uint32_t caught = 0;
     scout_tag_split(&test, &passed, &caught);
     // MF3 still passes on the READ's NAK alone
-    CHECK(passed == (IL_BIT(Emu) | IL_BIT(Gen1) | IL_BIT(Otp1) | IL_BIT(Mf3)));
+    CHECK(passed == (IL_BIT(Gen1) | IL_BIT(Otp1) | IL_BIT(Mf3)));
     CHECK(caught == 0);
     const char* first = NULL;
     CHECK(like_count(&test, &first) == 4); // OTP 2.0, MF-3.2, MF-4, Gen4

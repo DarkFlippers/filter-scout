@@ -124,7 +124,7 @@ typedef enum {
 
 /** REQA, the lone pause, then the blind SELECT; recovery = REQA and SELECT again. */
 typedef struct {
-    bool selected; /**< The reader's flow selected the tag, then 50(7), 40(7); not in pause[]. */
+    bool selected; /**< The reader's flow selected the tag; not in pause[]. */
     bool hal_fail;
     bool atqa;
     ScoutTagFrame sak; /**< To the blind SELECT: a genuine card stays silent. */
@@ -152,8 +152,7 @@ typedef struct {
     ScoutTagRun version[SCOUT_TAG_RUNS]; /**< To GET_VERSION. */
     ScoutTagOtpRun otp;
     // Iron Logic
-    ScoutTagRun emu[SCOUT_TAG_RUNS]; /**< To 50(7). */
-    ScoutTagRun il_gen1[SCOUT_TAG_RUNS]; /**< To 40(7), after 50(7) as the reader sends it. */
+    ScoutTagRun il_gen1[SCOUT_TAG_RUNS]; /**< To 50(7), else to the 40(7) after it. */
     ScoutTagPauseRun otp1[SCOUT_TAG_RUNS];
     ScoutTagPauseRun pause[SCOUT_TAG_RUNS]; /**< A fresh field with no select: info only. */
     ScoutTagSweep nt; /**< nT, the answer to AUTH. */

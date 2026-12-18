@@ -18,7 +18,31 @@ typedef enum {
     ScoutFrameTypeTx, /**< Flipper to reader. */
     ScoutFrameTypeActivated, /**< The chip answered anticollision: the reader polled again. */
     ScoutFrameTypeRxUnanswered, /**< Reader to Flipper while the tag was halted or idle. */
+    /** Iron Logic: what the app saw on the pins after the emulation's ATQA to a REQA on the
+     *  selected card, which the chip never reports. data: a ScoutWatchResult. */
+    ScoutFrameTypeWatch,
 } ScoutFrameType;
+
+/** What came first after the emulation's ATQA. */
+typedef enum {
+    ScoutWatchNone, /**< No pause alone: a frame, or nothing in 1.2 ms. */
+    ScoutWatchPause, /**< A pause alone, as wide as OTP 1's. */
+    ScoutWatchStray, /**< A pause alone, of another width. */
+    ScoutWatchBroken, /**< MISO could not be read, or the field went with no frame. */
+} ScoutWatch;
+
+/** What came after the emulation's ATQA to a REQA on the selected card. */
+typedef struct {
+    uint8_t seen; /**< ScoutWatch. */
+    uint8_t width_x10; /**< A pause alone: its width on the pin, in 0.1 us. */
+    /** A pause alone and a frame after it: from its end to the frame's SOF's, in us. */
+    uint16_t before_us;
+    /** The frame after it, or the first: whole bytes, parity stripped; 0 if none decoded. */
+    uint8_t bits;
+    uint8_t data[2]; /**< Its first bytes: a SELECT's code and NVB. */
+} ScoutWatchResult;
+
+_Static_assert(sizeof(ScoutWatchResult) <= SCOUT_FRAME_DATA_MAX, "a watch fits one frame");
 
 /** One frame as the NFC thread hands it over: fixed size, no pointers. */
 typedef struct {
@@ -52,8 +76,9 @@ typedef enum {
     ScoutFilterVersion, /**< GET_VERSION vendor byte: see scout_rules_vendor_ok(). */
     ScoutFilterOtp, /**< Writes the OTP page and reads it back. */
     // Iron Logic, in the order the reader sends them
-    ScoutFilterIlEmu, /**< 50(7), HALT's first byte alone, to the selected card. */
-    ScoutFilterIlGen1, /**< 40(7), the Gen1 backdoor wake-up, to the selected card. */
+    /** 50(7), HALT's first byte alone, then 40(7), the Gen1 backdoor wake-up, to the selected
+     *  card. */
+    ScoutFilterIlGen1,
     ScoutFilterIlOtp1, /**< REQA to the selected card, an RF pause, a blind SELECT. */
     /** nT at +0 or earlier fails: the reader then authenticates to sector 2 to mark the card. */
     ScoutFilterIlOtp2,
@@ -86,13 +111,6 @@ typedef enum {
     ScoutVerdictOk, /**< The reader finished, nothing was lost: a watched filter not seen was not run. */
 } ScoutVerdict;
 
-/** Iron Logic's OTP 1 probe: a REQA to the selected card, the emulation's ATQA, the SELECT. */
-typedef enum {
-    ScoutOtpIdle,
-    ScoutOtpReqa, /**< A REQA reached the selected card, maybe OTP1's. */
-    ScoutOtpAtqa, /**< The emulation answered it, ending at otp_atqa_end: the SELECT is next. */
-} ScoutOtp;
-
 /** Iron Logic's plain AUTH, done once the emulation's aT shows the reader has the dump's key. */
 typedef enum {
     ScoutAuthIdle,
@@ -106,13 +124,13 @@ typedef struct {
     /** The dump's SAK. MF3 sends its RATS to SAK 08 cards alone: to another, a RATS is some
      *  other option's, such as SmartMX's to SAK 28 cards. */
     uint8_t sak;
-    /** The firmware traces frames to a halted or idle tag: Vizit's Gen1, Iron Logic's OTP1. */
+    /** The firmware traces frames to a halted or idle tag: Vizit's Gen1. */
     bool sees_unanswered;
 
     uint16_t hits[ScoutFilterCount];
     uint16_t polls;
     /** Polls the reader finished checking. Vizit: a PACK, then a HALT or a NAK. Iron Logic: an
-     *  AUTH, as EMU, Gen1 and OTP 1 come before the first. */
+     *  AUTH, as Gen1 and OTP 1 come before the first. */
     uint16_t checks;
     uint32_t frames;
     uint32_t
@@ -130,6 +148,7 @@ typedef struct {
     uint8_t last_cmd; /**< The previous reader command with a good CRC, 0 after anything else. */
     bool poll_authed; /**< This poll got a PACK (Vizit) or sent its AUTH (Iron Logic). */
     bool poll_heard; /**< This poll had a reader frame, polling a sleeping tag aside. */
+    bool poll_gen1; /**< Iron Logic: this poll had Gen1's 50(7) or 40(7). */
     bool encrypted; /**< Iron Logic: past the AUTH, so the frames are ciphertext. */
     /** Iron Logic: a poll after a check had no AUTH: the pass ended, broke off or starts over. */
     bool auth_gap;
@@ -141,11 +160,15 @@ typedef struct {
     /** Iron Logic: OTP 2 can't be "no": an AUTH may not have gone through at +0 on the dump's
      *  keys. */
     bool pass_unsure;
-    uint8_t otp; /**< ScoutOtp, in this poll. */
-    uint32_t otp_atqa_end; /**< As ScoutFrame.end. */
+    /** Iron Logic: a REQA reached the selected card in this poll, maybe OTP1's: the watch after
+     *  the emulation's ATQA to it, or to the REQA after it, settles it. */
+    bool otp1_reqa;
+    ScoutWatchResult otp1_last; /**< The last watch with a pause alone; seen None if none yet. */
+    bool otp1_unread; /**< The last watch could not read the pin: why OTP1 is unknown. */
     /** Filters whose settling frame went unseen, unknown until one is seen: Iron Logic's OTP1
-     *  after a REQA with no SELECT right after it. OTP2, unknown until a clean pass, is not kept
-     *  here: scout_rules_watched works it out. */
+     *  when the watch after its REQA saw neither OTP 1's pause nor a SELECT with none before it,
+     *  or never came; MF3 after a broken or unanswered RATS. OTP2, unknown until a clean pass,
+     *  is not kept here: scout_rules_watched works it out. */
     uint32_t unresolved;
 } ScoutRules;
 

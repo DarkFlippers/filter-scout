@@ -21,7 +21,8 @@
 typedef enum {
     ScoutMfcStateIdle,
     ScoutMfcStateAuthComplete,
-    // After a 7-bit 0x50: ATQA the next REQA/WUPA, then go IDLE, not READY
+    // After a 7-bit 0x50, or a REQA right after the select: ATQA the next REQA/WUPA, then go
+    // IDLE, not READY
     ScoutMfcStateProbe,
 } ScoutMfcState;
 
@@ -50,6 +51,7 @@ struct ScoutMfc {
     bool encrypted;
     ScoutMfcPending pending;
     uint8_t write_block;
+    bool probe_atqa; // just sent, for scout_mfc_take_probe_atqa
 
     Crypto1* crypto;
     MfClassicAuthContext auth_context;
@@ -280,10 +282,12 @@ static NfcCommand scout_mfc_short_frame(ScoutMfc* mfc, const BitBuffer* buff) {
     if(mfc->state == ScoutMfcStateProbe) {
         if(is_req) {
             bit_buffer_copy_bytes(mfc->tx_plain, mfc->data->iso14443_3a_data->atqa, 2);
-            // RF pause after the ATQA resets a real chip, so it misses the probe SELECT: go IDLE.
-            // On a TX error stay in the probe, so the reader's retried REQA gets the ATQA
+            // The watch takes the probe SELECT off the pins, so the chip never sees it: IDLE, as
+            // a real card after the pause. On a TX error stay in the probe, so the reader's
+            // retried REQA gets the ATQA
             if(iso14443_3a_listener_tx(mfc->iso3, mfc->tx_plain) == Iso14443_3aErrorNone) {
                 scout_mfc_reset_state(mfc);
+                mfc->probe_atqa = true;
                 return NfcCommandSleep;
             }
         }
@@ -382,7 +386,9 @@ NfcCommand scout_mfc_take(ScoutMfc* mfc, const ScoutXtxResult* res) {
         }
         return NfcCommandContinue;
     }
-    if(res->bits == 7U && res->data[0] == MF_CLASSIC_CMD_HALT_MSB) {
+    // Gen1's 50(7), or OTP 1's REQA: the probe REQA follows, then the SELECT
+    if(res->bits == 7U &&
+       (res->data[0] == MF_CLASSIC_CMD_HALT_MSB || res->data[0] == SCOUT_CMD_REQA)) {
         scout_mfc_probe_seen(mfc);
         return NfcCommandContinue;
     }
@@ -392,6 +398,13 @@ NfcCommand scout_mfc_take(ScoutMfc* mfc, const ScoutXtxResult* res) {
     const bool halt = !res->field_lost && res->crc_ok && res->data[0] == MF_CLASSIC_CMD_HALT_MSB &&
                       res->data[1] == MF_CLASSIC_CMD_HALT_LSB;
     return halt ? NfcCommandHalt : NfcCommandSleep;
+}
+
+bool scout_mfc_take_probe_atqa(ScoutMfc* mfc) {
+    furi_check(mfc);
+    const bool sent = mfc->probe_atqa;
+    mfc->probe_atqa = false;
+    return sent;
 }
 
 ScoutMfc* scout_mfc_alloc(const MfClassicData* data) {
