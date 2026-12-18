@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6
+
+- OTP 2's page and the README tell OTP 2 from OTP 2+, which readers usually have on with it. Alone, OTP 2 spoils the first `AUTH` on purpose, then tries block 1 the same way, and never reads the card; the sector 2 write the app counts is OTP 2+'s, so a reader with OTP 2 alone stays at `?`
+
 ## 1.5
 
 - Iron Logic's **MF3** filter, the fifth: the reader sends `RATS` right after the first SAK, then selects the card again, and later rejects a card by three signs together: its nonce 6 slots after +0, its `READ` data in slot +1, and a NAK to the `RATS`. MF-3 (CUID) blanks, and some OTP (FUID) batches, show all three; genuine cards and the other blanks differ in at least one. The signs come from Proxmark3 timings of 14 tags against a reader

@@ -49,7 +49,7 @@ the reader's pass.
 | **Emulator** (EMU) | Sends `50` in 7 bits to the selected card: the first byte of `HALT`, cut short. A genuine card ignores a frame that short | An emulator that NAKs what it does not know, like Flipper's Classic emulation before Unleashed unlshd-096 |
 | **Gen1** | Sends `40` in 7 bits, the wake-up of the Gen1 backdoor | A Gen1 magic tag like Zero (Gen1), which ACKs it |
 | **OTP 1** (OTP1) | Sends `REQA` to the selected card, then one RF pause with no frame around it, then a `SELECT` with no anticollision before it. The pause puts a genuine card back to idle, so it ignores the `SELECT`. Iron Logic aims this filter at OTP (FUID) blanks, whose UID is written once | OTP (FUID) and MF-8 (CUID): they miss the pause and answer the `SELECT`, so the reader fakes its `AUTH` and never accepts them |
-| **OTP 2** (OTP2) | Times the card's nonce (`nT`) after its first `AUTH`: one in the earliest slot ISO 14443-A allows (+0), or sooner, fails. The reader still reads the card, then authenticates to sector 2, writes a new value to block 8 and rejects the card. It never touches sector 2 on a card it accepts | OTP 2.0, which answers at +0. MF-3.2 (CUID static nonce) answers 6 slots later and passes |
+| **OTP 2** (OTP2) | Times the card's nonce (`nT`) after its first `AUTH`: one in the earliest slot ISO 14443-A allows (+0), or sooner, fails. Alone, it spoils that `AUTH` on purpose, then tries block 1 the same way and never reads the card. With OTP 2+, usually on with it, the reader reads the card, then authenticates to sector 2, writes a new value to block 8 and rejects the card. It never touches sector 2 on a card it accepts | OTP 2.0, which answers at +0. MF-3.2 (CUID static nonce) answers 6 slots later and passes |
 | **MF3** | Sends `RATS` (`E0 80`) right after the first SAK, then selects the card again. Later it times the card's answers: it rejects a card whose `nT` comes 6 slots after +0 and whose `READ` data comes in slot +1, if the card also NAKed the `RATS`. Only to cards whose SAK is `08` | MF-3 (CUID), and some OTP (FUID) batches. The others differ in at least one sign: a silent `RATS` passes |
 
 The pause itself never reaches the emulation, it only delays the `SELECT`. The app times the
@@ -66,13 +66,15 @@ shows MF3 as `?` for such a tag too. The reader's SmartMX option also sends a `R
 cards whose SAK is `28`, at the end of its pass: that one goes to Other commands.
 
 The firmware's own emulation can't answer at +0: its `nT` comes 8 slots late at best. So for
-Classic dumps the app runs its own emulation (from the firmware's, GPLv3). Right after each
-select it takes the reader's next frame straight off the NFC chip's pins (the chip's transparent
-mode, up to 4 ms with interrupts off) and answers an `AUTH` with `nT` at +0 itself. The reader
-then tells: with OTP 2 it authenticates to sector 2 once its pass ends, and the app counts OTP 2
-there. OTP 2 shows `no` only after a pass in which every `AUTH` went through on the dump's keys,
-each answered at +0, ended by the reader's presence checks (two selects in a row with nothing
-after them). Anything less, a lost frame too, leaves it at `?`.
+Classic dumps the app runs its own emulation (from the firmware's, GPLv3). Right after each select
+it takes the reader's next frame straight off the NFC chip's pins (the chip's transparent mode, up
+to 4 ms with interrupts off) and answers an `AUTH` with `nT` at +0 itself. The reader then tells:
+with OTP 2+ on too, as readers usually have it, it authenticates to sector 2 once its pass ends,
+and the app counts OTP 2 there. OTP 2 alone spoils the first `AUTH` instead, as a dump with other
+keys would see it too, so that reader stays at `?`. OTP 2 shows `no` only after a pass in which
+every `AUTH` went through on the dump's keys, each answered at +0, ended by the reader's presence
+checks (two selects in a row with nothing after them). Anything less, a lost frame too, leaves it
+at `?`.
 
 **Scan reader** can't settle OTP 2: Iron Logic keys are set per card, the built-in dump has none
 of them, so no `AUTH` goes through. Use **Advanced scan** with your card's dump.
