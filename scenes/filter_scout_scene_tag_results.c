@@ -136,7 +136,8 @@ bool filter_scout_scene_tag_results_on_event(void* context, SceneManagerEvent ev
     }
 
     uint32_t page;
-    if(!filter_scout_row_page(app->tag.reader, event.event, FilterScoutPageOther, &page)) {
+    if(!filter_scout_row_page(
+           scout_tag_filters(&app->tag), event.event, FilterScoutPageOther, &page)) {
         return false;
     }
     scene_manager_set_scene_state(

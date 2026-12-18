@@ -44,6 +44,15 @@ static void scout_engine_queue(ScoutEngine* engine, const ScoutFrame* frame) {
     if(furi_message_queue_put(engine->queue, frame, 0) != FuriStatusOk) engine->dropped++;
 }
 
+// The rules count TP on this alone, so it shows only where the guard runs
+static void scout_engine_tp(ScoutEngine* engine) {
+    if(!scout_mfc_take_tp(engine->mfc)) return;
+    const uint32_t dropped = engine->dropped;
+    ScoutFrame frame = {.type = ScoutFrameTypeTp, .end = DWT->CYCCNT, .len = sizeof(dropped)};
+    memcpy(frame.data, &dropped, sizeof(dropped));
+    scout_engine_queue(engine, &frame);
+}
+
 // Iron Logic's OTP 2 rejects a card whose nT comes at +0, about 8 slots before the chip's own
 // path can send it: to test for it, the frame after the select is taken, and an AUTH answered,
 // outside the chip
@@ -76,6 +85,7 @@ static void scout_engine_xtx(ScoutEngine* engine) {
         memcpy(frame.data, res->data, frame.len);
         scout_engine_queue(engine, &frame);
     }
+    scout_engine_tp(engine);
 }
 
 // NFC worker thread: copy and queue, never allocate or log; after a Classic select, also take the
@@ -132,6 +142,7 @@ static NfcCommand scout_engine_mfc_callback(NfcGenericEvent event, void* context
     const NfcCommand command = scout_mfc_run(event, engine->mfc);
     // Right after the probe ATQA: OTP 1's pause comes ~70 us later
     if(scout_mfc_take_probe_atqa(engine->mfc)) scout_engine_watch(engine);
+    scout_engine_tp(engine);
     // The chip's own path answers a plain AUTH, too late for +0, when the frame came after the
     // wait: its next nonce is encoded here, not in the short gap between the next select and its
     // AUTH

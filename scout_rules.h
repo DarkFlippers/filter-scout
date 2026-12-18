@@ -21,6 +21,10 @@ typedef enum {
     /** Iron Logic: what the app saw on the pins after the emulation's ATQA to a REQA on the
      *  selected card, which the chip never reports. data: a ScoutWatchResult. */
     ScoutFrameTypeWatch,
+    /** Iron Logic: the scan's first AUTH came with nothing before it, TP's tell. The emulation
+     *  lets no AUTH through from then on, so the reader can't write to it. data: a uint32_t,
+     *  the frames lost before it. */
+    ScoutFrameTypeTp,
 } ScoutFrameType;
 
 /** What came first after the emulation's ATQA. */
@@ -85,6 +89,10 @@ typedef enum {
     /** RATS right after the first SAK, then a new select: the reader times the card's replies
      *  and rejects MF-3 (CUID) clones by their nT, READ and RATS answers together. */
     ScoutFilterIlMf3,
+    /** Beta. A counter the reader writes to the card each pass it accepts, and rejects when old.
+     *  With it on no other filter runs: nothing reaches the selected card before its first
+     *  AUTH. */
+    ScoutFilterIlTp,
     ScoutFilterCount,
 } ScoutFilter;
 
@@ -92,6 +100,9 @@ _Static_assert(ScoutFilterCount < 32, "filters are bits of a uint32_t");
 
 #define SCOUT_FILTER_BIT(filter) (1UL << (filter))
 #define SCOUT_FILTERS_ALL        (SCOUT_FILTER_BIT(ScoutFilterCount) - 1UL)
+/** Filters that judge the card's data, not its chip: every blank passes them with a copy of the
+ *  card, and Test tag can't run them. */
+#define SCOUT_FILTERS_DATA       SCOUT_FILTER_BIT(ScoutFilterIlTp)
 
 /** Distinct unknown commands remembered; more are only counted. */
 #define SCOUT_OTHER_MAX (8U)
@@ -165,6 +176,12 @@ typedef struct {
     bool otp1_reqa;
     ScoutWatchResult otp1_last; /**< The last watch with a pause alone; seen None if none yet. */
     bool otp1_unread; /**< The last watch could not read the pin: why OTP1 is unknown. */
+    /** Iron Logic: the reader sent the selected card something before the scan's first AUTH, so
+     *  TP is off. Unset, TP stays unknown unless the emulation saw it. */
+    bool pre_auth;
+    /** Iron Logic: no frame came lost, garbled or as a probe before TP's guard started. Any
+     *  such may have been another filter's, and the guard a mistake. */
+    bool tp_sure;
     /** Filters whose settling frame went unseen, unknown until one is seen: Iron Logic's OTP1
      *  when the watch after its REQA saw neither OTP 1's pause nor a SELECT with none before it,
      *  or never came; MF3 after a broken or unanswered RATS. OTP2, unknown until a clean pass,
@@ -182,11 +199,26 @@ void scout_rules_reset(
 /** @return the filters a reader family runs, as SCOUT_FILTER_BIT flags. */
 uint32_t scout_rules_reader_filters(ScoutReader reader);
 
+/** @return the reader's filters Test tag runs: all but SCOUT_FILTERS_DATA. */
+uint32_t scout_rules_tag_filters(ScoutReader reader);
+
 /** Vizit's version check: the vendor byte matches UID0, or an NXP UID answers Mikron's. */
 bool scout_rules_vendor_ok(uint8_t uid0, uint8_t vendor);
 
-/** MF3 sends its RATS to SAK 08 cards alone: with a dump of another SAK it can't show. */
-bool scout_rules_mf3_visible(const ScoutRules* rules);
+/** MF3 sends its RATS to SAK 08 cards alone, and TP's tell is known only on them: with a dump of
+ *  another SAK neither can show. */
+bool scout_rules_sak08(const ScoutRules* rules);
+
+/** What a frame that decoded clean says of TP, before the scan's first AUTH. */
+typedef enum {
+    ScoutTpTellNone, /**< Maybe noise: it decides nothing. */
+    ScoutTpTellProbe, /**< Another setting's probe: TP is off. */
+    ScoutTpTellAuth, /**< The AUTH came first: TP. */
+} ScoutTpTell;
+
+/** For the emulation, which decides TP before the reader's {nR}{aR}. @param bits 7, or a
+ *  CRC-checked frame's. */
+ScoutTpTell scout_rules_tp_tell(size_t bits, uint8_t cmd);
 
 /** @return the filter at index n among filters (SCOUT_FILTER_BIT flags), ScoutFilterCount past
  *  the last: maps a menu row to its filter. */
@@ -220,7 +252,7 @@ ScoutVerdict scout_rules_verdict(const ScoutRules* rules);
 
 /** @return whether scanning on adds nothing: the reader reached an outcome it can't leave (a
  *  finished check, or a stop at the dump), then repeated it or went quiet. Iron Logic: once its
- *  pass is over. */
+ *  pass is over, or TP is seen. */
 bool scout_rules_done(const ScoutRules* rules, bool quiet);
 
 /** @return the name of a command byte in the reader's protocol, NULL when unknown. */

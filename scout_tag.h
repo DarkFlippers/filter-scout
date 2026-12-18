@@ -191,7 +191,7 @@ typedef struct {
     uint8_t first_pass; /**< Run index, valid when k > 0. */
 } ScoutTagScore;
 
-/** The filters of test->reader, the ones Test tag runs. */
+/** The filters of test->reader Test tag runs: all but SCOUT_FILTERS_DATA. */
 uint32_t scout_tag_filters(const ScoutTagTest* test);
 
 ScoutTagScore scout_tag_score(const ScoutTagTest* test, ScoutFilter filter);

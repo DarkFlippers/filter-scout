@@ -25,6 +25,7 @@ typedef struct {
     uint32_t filters; // the reader's: one chip each
     ScoutScanStatus status;
     uint8_t waves;
+    bool tp_note; // covers the screen until OK or Back
 } ScoutScanModel;
 
 // A ")" of radius r centred on cx, cy: about a quarter of a circle
@@ -54,13 +55,13 @@ static uint8_t scout_scan_waves(ScoutScanState state, uint8_t phase) {
     return 1;
 }
 
-// A check in a disc where the waves were: the reader, or the test, is done
-static void scout_scan_draw_done_badge(Canvas* canvas) {
+// A glyph in a disc where the waves were: the check once done, the lock on TP's note
+static void scout_scan_draw_badge(Canvas* canvas, ScoutGlyph glyph) {
     const int32_t cx = 42;
     const int32_t cy = 33;
     canvas_draw_disc(canvas, cx, cy, 7);
     canvas_set_color(canvas, ColorWhite);
-    scout_draw_glyph(canvas, ScoutGlyphCheck, cx - 4, cy - 4);
+    scout_draw_glyph(canvas, glyph, cx - 4, cy - 4);
     canvas_set_color(canvas, ColorBlack);
 }
 
@@ -136,10 +137,28 @@ static void scout_scan_draw_chip(
     canvas_set_color(canvas, ColorBlack);
 }
 
+// Laid out like the DONE screen: the reader's wave stops at a lock where its check goes
+static void scout_scan_draw_tp_note(Canvas* canvas) {
+    scout_draw_header(canvas, "TP seen", NULL, NULL);
+    scout_scan_draw_reader(canvas, 1);
+    scout_scan_draw_badge(canvas, ScoutGlyphLock);
+    canvas_draw_line(canvas, SCOUT_DIVIDER_X, 17, SCOUT_DIVIDER_X, 48);
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, SCOUT_TEXT_X, 26, "Tag safe");
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str(canvas, SCOUT_TEXT_X, 37, "Reader wrote");
+    canvas_draw_str(canvas, SCOUT_TEXT_X, 46, "nothing.");
+    scout_scan_draw_hint(canvas, 61, "OK", "Close");
+}
+
 static void scout_scan_draw(Canvas* canvas, void* data) {
     const ScoutScanModel* model = data;
     const ScoutScanStatus* status = &model->status;
     canvas_clear(canvas);
+    if(model->tp_note) {
+        scout_scan_draw_tp_note(canvas);
+        return;
+    }
 
     // The file as title (the state word says it is scanning); lost frames replace the type
     char line[24];
@@ -155,7 +174,7 @@ static void scout_scan_draw(Canvas* canvas, void* data) {
     } else {
         scout_scan_draw_reader(canvas, model->waves);
     }
-    if(status->state == ScoutScanStateDone) scout_scan_draw_done_badge(canvas);
+    if(status->state == ScoutScanStateDone) scout_scan_draw_badge(canvas, ScoutGlyphCheck);
     canvas_draw_line(canvas, SCOUT_DIVIDER_X, 17, SCOUT_DIVIDER_X, 48);
 
     static const char* const states[] = {
@@ -188,7 +207,7 @@ static void scout_scan_draw(Canvas* canvas, void* data) {
     }
 
     // The chips share the row: each gets its label's width and an even share of the rest, the
-    // last whatever the division leaves. Iron Logic's four take 99 of 128 px
+    // last whatever the division leaves. Iron Logic's five take 114 of 128 px
     const int32_t chips = __builtin_popcount(model->filters);
     if(!chips) return;
     int32_t min_width[ScoutFilterCount];
@@ -217,6 +236,19 @@ static void scout_scan_draw(Canvas* canvas, void* data) {
 
 static bool scout_scan_input(InputEvent* event, void* context) {
     ScoutScan* scan = context;
+    bool note = false;
+    const bool closes = event->type == InputTypeShort &&
+                        (event->key == InputKeyOk || event->key == InputKeyBack);
+    with_view_model(
+        scan->view,
+        ScoutScanModel * model,
+        {
+            note = model->tp_note;
+            if(note && closes) model->tp_note = false;
+        },
+        note && closes);
+    // Every key, so Back can't leave the scan unseen behind it
+    if(note) return true;
     if(event->type != InputTypeShort || !scan->callback) return false;
     if(event->key == InputKeyOk) {
         scan->callback(scan->context, SCOUT_SCAN_EVENT_DONE);
@@ -284,7 +316,7 @@ void scout_scan_set_tag(ScoutScan* scan, ScoutReader reader, const char* uid) {
             strlcpy(model->file, "Test tag", sizeof(model->file));
             strlcpy(model->tag, uid, sizeof(model->tag));
             model->tag_test = true;
-            model->filters = scout_rules_reader_filters(reader);
+            model->filters = scout_rules_tag_filters(reader);
         },
         true);
 }
@@ -294,6 +326,11 @@ static bool scout_scan_status_equal(const ScoutScanStatus* a, const ScoutScanSta
     return a->state == b->state && a->polls == b->polls && a->frames == b->frames &&
            a->dropped == b->dropped && a->watched == b->watched &&
            memcmp(a->hits, b->hits, sizeof(a->hits)) == 0;
+}
+
+void scout_scan_show_tp_note(ScoutScan* scan) {
+    furi_check(scan);
+    with_view_model(scan->view, ScoutScanModel * model, { model->tp_note = true; }, true);
 }
 
 void scout_scan_update(ScoutScan* scan, const ScoutScanStatus* status, uint8_t phase) {

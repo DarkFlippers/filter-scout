@@ -136,9 +136,10 @@ static void test_filters_follow_the_reader(void) {
     test = vizit_genuine();
     CHECK(scout_tag_filters(&test) == VIZIT_ALL);
     CHECK(scout_tag_score(&test, ScoutFilterIlGen1).outcome == ScoutTagUnknown);
-    // Every filter is some reader's, so Test tag runs it and its page says how
+    // Test tag runs every filter but those on the card's data, and its page says how
     for(size_t i = 0; i < ScoutFilterCount; i++) {
-        CHECK(scout_kb_filters[i].test_text != NULL);
+        const bool data = SCOUT_FILTERS_DATA & SCOUT_FILTER_BIT(i);
+        CHECK((scout_kb_filters[i].test_text == NULL) == data);
     }
 }
 
@@ -1136,13 +1137,14 @@ static void test_page_zero(void) {
     }
 }
 
-// The readers' filters cover them all, once each
+// The readers' filters cover them all, once each, those on the card's data aside
 static void test_reader_filters_partition(void) {
     ScoutTagTest vizit = vizit_genuine();
     ScoutTagTest iron_logic = il_genuine();
     const uint32_t a = scout_tag_filters(&vizit);
     const uint32_t b = scout_tag_filters(&iron_logic);
-    CHECK((a | b) == SCOUT_FILTERS_ALL);
+    CHECK((a | b | SCOUT_FILTERS_DATA) == SCOUT_FILTERS_ALL);
+    CHECK(((a | b) & SCOUT_FILTERS_DATA) == 0);
     CHECK((a & b) == 0);
     CHECK(scout_kb_count_behaving(ScoutReaderVizit, 0, 0) == 3);
     // The other reader's runs, filled, never reach the split

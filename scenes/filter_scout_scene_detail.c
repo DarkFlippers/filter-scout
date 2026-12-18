@@ -8,6 +8,10 @@ static void filter_scout_scene_detail_filter_scan(FilterScoutApp* app, ScoutFilt
     if(rules->hits[filter]) {
         furi_string_printf(
             app->text, "This reader: x%u in %u polls.\n", rules->hits[filter], rules->polls);
+        if(filter == ScoutFilterIlTp && filter_scout_scan_own_dump(app)) {
+            furi_string_cat_str(
+                app->text, "The reader wrote nothing: this scan left your tag as it was.\n");
+        }
     } else if(scout_rules_unseeable(rules) & SCOUT_FILTER_BIT(filter)) {
         furi_string_set_str(
             app->text, "This reader: unknown. Your firmware can't see this check: update it.\n");
@@ -16,15 +20,19 @@ static void filter_scout_scene_detail_filter_scan(FilterScoutApp* app, ScoutFilt
         // Only a pass the reader finished on the dump's keys settles it
         if(filter == ScoutFilterIlOtp2) {
             why = rules->pass_unsure ? "An AUTH did not go through at +0, or a frame was lost: "
-                                       "scan again with your card's dump." :
+                                       "scan again with your tag's dump." :
                                        "The reader's pass did not finish: scan again.";
         } else if(filter == ScoutFilterIlOtp1) {
             why = rules->otp1_unread ?
                       "The app could not read the field after the ATQA: scan again." :
                       "Neither OTP 1's pause nor a SELECT without one came after the ATQA: scan "
                       "again.";
-        } else if(filter == ScoutFilterIlMf3 && !scout_rules_mf3_visible(rules)) {
-            why = "MF3 is seen only with a SAK 08 dump, and yours is not: scan with one.";
+        } else if(filter == ScoutFilterIlMf3 && !scout_rules_sak08(rules)) {
+            why = "It shows only with a SAK 08 dump, and yours is not: scan with one.";
+        } else if(filter == ScoutFilterIlTp && !scout_rules_sak08(rules)) {
+            why = "It shows only with a SAK 08 dump, and yours is not. With TP on, the "
+                  "reader may have written to the emulation: check that your tag still "
+                  "opens it.";
         }
         furi_string_printf(app->text, "This reader: unknown. %s\n", why);
     } else if(scout_rules_verdict(rules) == ScoutVerdictOk) {

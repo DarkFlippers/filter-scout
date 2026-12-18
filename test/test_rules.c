@@ -614,6 +614,10 @@ static void test_kb_tables(void) {
         CHECK(blank->reader < ScoutReaderCount);
         CHECK(strlen(blank->name) + blank->unsure < 20U);
         CHECK((blank->passes & ~scout_rules_reader_filters(blank->reader)) == 0);
+        // A copy of the card passes them, on any blank
+        CHECK(
+            (scout_rules_reader_filters(blank->reader) & SCOUT_FILTERS_DATA & ~blank->passes) ==
+            0);
         if(i) {
             const ScoutBlank* prev = &scout_kb_blanks[i - 1];
             // Grouped by reader, the plainest first
@@ -726,6 +730,7 @@ static void test_kb_tables(void) {
 // at the end of a pass
 #define IL_BEFORE_OTP2 \
     (scout_rules_reader_filters(ScoutReaderIronLogic) & ~SCOUT_FILTER_BIT(ScoutFilterIlOtp2))
+#define IL_TP           SCOUT_FILTER_BIT(ScoutFilterIlTp)
 #define IL_ATQA         TX(0x04, 0x00)
 #define IL_BLIND_SELECT unanswered(RX_CRC(0x93, 0x70, 0xDE, 0xAD, 0xBE, 0xEF, 0x22))
 #define IL_AUTH         RX_CRC(0x60, 0x00)
@@ -849,15 +854,20 @@ static void test_il_cycles_count_each(void) {
     CHECK(rules.checks == 2);
 }
 
+// All filters off: the reader's REQA and a SELECT with no pause, then the AUTH
 static void test_il_no_checks(void) {
     ScoutRules rules;
     il_reset(&rules);
+    feed(&rules, activated);
+    il_watch(&rules, IL_NO_PAUSE);
     feed(&rules, activated);
     feed(&rules, IL_AUTH);
     feed(&rules, IL_NT);
     feed(&rules, IL_NR_AR);
     CHECK(scout_rules_found(&rules) == 0);
     CHECK(scout_rules_verdict(&rules) == ScoutVerdictOk);
+    // The REQA was a probe: TP is off
+    CHECK(!(scout_rules_may_check(&rules) & SCOUT_FILTER_BIT(ScoutFilterIlTp)));
 
     const char* names[NAMES_MAX];
     CHECK(fitting(ScoutReaderIronLogic, 0, names) == 8);
@@ -923,7 +933,7 @@ static void test_il_watched_and_missed(void) {
     ScoutRules rules;
     // The watch takes OTP1's pause and SELECT off the pins: older firmware sees them too
     scout_rules_reset(&rules, ScoutReaderIronLogic, false, SCOUT_SAK_MFC_1K, false);
-    CHECK(scout_rules_watched(&rules) == IL_BEFORE_OTP2);
+    CHECK(scout_rules_watched(&rules) == (IL_BEFORE_OTP2 & ~IL_TP));
     CHECK(scout_rules_unseeable(&rules) == 0);
 
     // A lost frame may have been a filter's not seen yet, until it shows
@@ -951,7 +961,7 @@ static void test_kb_chips(void) {
     const uint32_t il = scout_rules_reader_filters(ScoutReaderIronLogic);
     char out[40] = "Caught: ";
     scout_kb_chips_cat(out, sizeof(out), il, SCOUT_FILTER_BIT(ScoutFilterIlOtp2));
-    CHECK(!strcmp(out, "Caught: Gen1 OTP1 OTP2? MF3"));
+    CHECK(!strcmp(out, "Caught: Gen1 OTP1 OTP2? MF3 TP"));
     char tiny[8] = "";
     scout_kb_chips_cat(tiny, sizeof(tiny), il, 0);
     CHECK(!strcmp(tiny, "Gen1 OT"));
@@ -995,14 +1005,15 @@ static void test_il_mf3_rats(void) {
     CHECK(feed(&rules, RX_CRC(0xE0, 0x50)) == SCOUT_FILTER_BIT(ScoutFilterIlMf3));
     // Nor can the scan tell with another SAK: MF3 never sends one to such a card. 18: 4K,
     // 28: SmartMX, whose own option sends RATS
-    CHECK(scout_rules_mf3_visible(&rules));
+    CHECK(scout_rules_sak08(&rules));
     static const uint8_t saks[] = {0x18, 0x28, 0x88, 0x09, 0x00};
     for(size_t i = 0; i < sizeof(saks); i++) {
         scout_rules_reset(&rules, ScoutReaderIronLogic, false, saks[i], true);
-        CHECK(!scout_rules_mf3_visible(&rules));
+        CHECK(!scout_rules_sak08(&rules));
         // Added to OTP2's unknown, not in its place
         CHECK(
-            scout_rules_watched(&rules) == (IL_BEFORE_OTP2 & ~SCOUT_FILTER_BIT(ScoutFilterIlMf3)));
+            scout_rules_watched(&rules) ==
+            (IL_BEFORE_OTP2 & ~SCOUT_FILTER_BIT(ScoutFilterIlMf3) & ~IL_TP));
         feed(&rules, activated);
         CHECK(feed(&rules, IL_RATS) == 0);
         CHECK(rules.hits[ScoutFilterIlMf3] == 0 && scout_rules_others(&rules) == 1);
@@ -1021,7 +1032,8 @@ static void test_nth_filter(void) {
     CHECK(scout_rules_nth_filter(il, 1) == ScoutFilterIlOtp1);
     CHECK(scout_rules_nth_filter(il, 2) == ScoutFilterIlOtp2);
     CHECK(scout_rules_nth_filter(il, 3) == ScoutFilterIlMf3);
-    CHECK(scout_rules_nth_filter(il, 4) == ScoutFilterCount);
+    CHECK(scout_rules_nth_filter(il, 4) == ScoutFilterIlTp);
+    CHECK(scout_rules_nth_filter(il, 5) == ScoutFilterCount);
 }
 
 // Gen1 and OTP1 come before the AUTH: a reader polling again without a HALT runs no OTP1
@@ -1356,10 +1368,10 @@ static void test_tags_count_unseen_checks(void) {
     feed(&rules, IL_AUTH);
     CHECK(scout_rules_verdict(&rules) == ScoutVerdictOk);
     CHECK(rules.other_count == 0);
-    // No RATS before the AUTH: MF3 is off
+    // No RATS before the AUTH: MF3 is off. Gen1's probe came: TP is off
     CHECK(
-        scout_rules_may_check(&rules) ==
-        (scout_rules_reader_filters(ScoutReaderIronLogic) & ~SCOUT_FILTER_BIT(ScoutFilterIlMf3)));
+        scout_rules_may_check(&rules) == (scout_rules_reader_filters(ScoutReaderIronLogic) &
+                                          ~SCOUT_FILTER_BIT(ScoutFilterIlMf3) & ~IL_TP));
     CHECK(fitting(ScoutReaderIronLogic, scout_rules_may_check(&rules), names) == 4);
     CHECK(strcmp(names[0], "MF-3") == 0);
     // OTP1 seen not to run; OTP2 may still, as the pass never ended
@@ -1533,7 +1545,7 @@ static void test_il_otp2_sector_2_only(void) {
         feed(&rules, activated);
         const uint32_t found = feed(&rules, RX_CRC(cases[i].cmd, cases[i].block));
         if((found != 0) != cases[i].otp2) printf("  case %zu\n", i);
-        CHECK((found != 0) == cases[i].otp2);
+        CHECK(found == (cases[i].otp2 ? SCOUT_FILTER_BIT(ScoutFilterIlOtp2) : 0));
     }
     ScoutRules rules;
     il_reset(&rules);
@@ -1549,7 +1561,7 @@ static void test_il_otp2_no(void) {
     il_presence(&rules);
     CHECK(scout_rules_il_pass_clean(&rules));
     CHECK(scout_rules_watched(&rules) == scout_rules_reader_filters(ScoutReaderIronLogic));
-    CHECK(scout_rules_found(&rules) == IL_BEFORE_OTP2);
+    CHECK(scout_rules_found(&rules) == (IL_BEFORE_OTP2 & ~IL_TP));
     const char* names[NAMES_MAX];
     CHECK(names_are(
         names,
@@ -1663,6 +1675,173 @@ static void test_il_auth_steps(void) {
     CHECK(!rules.pass_unsure);
 }
 
+// TP sends the card nothing between the select and its first AUTH, where every other setting
+// probes: a REQA at least (Proxmark3 traces of a reader, 7.18 to 7.28, 2026-12-18). The emulation,
+// which guards against it, says when it saw TP; a probe settles "no"
+static ScoutFrame tp_after(uint32_t dropped) {
+    ScoutFrame f = {.type = ScoutFrameTypeTp, .len = sizeof(dropped)};
+    memcpy(f.data, &dropped, sizeof(dropped));
+    return f;
+}
+
+static void test_il_tp(void) {
+    const ScoutFrame tp = tp_after(0);
+    ScoutRules rules;
+    il_reset(&rules);
+    CHECK(!(scout_rules_watched(&rules) & IL_TP));
+    feed(&rules, activated);
+    // An AUTH with nothing before it is not enough: only the emulation's word counts, as it guards
+    CHECK(feed(&rules, RX_CRC(0x60, 56)) == 0);
+    CHECK(!(scout_rules_watched(&rules) & IL_TP));
+    const uint32_t commands = rules.commands;
+    CHECK(feed(&rules, tp) == IL_TP);
+    CHECK(rules.commands == commands);
+    // The guard lets no AUTH through, and with TP on the reader runs nothing else: done
+    feed(&rules, IL_NR_AR);
+    CHECK(rules.hits[ScoutFilterIlTp] == 1);
+    CHECK(scout_rules_found(&rules) == IL_TP);
+    CHECK(scout_rules_watched(&rules) == scout_rules_reader_filters(ScoutReaderIronLogic));
+    CHECK(scout_rules_verdict(&rules) == ScoutVerdictOk);
+    CHECK(scout_rules_done(&rules, false));
+    // Lost once the guard ran, a frame hid nothing, nor does a garbled AUTH retried
+    rules.dropped = 3;
+    feed(&rules, activated);
+    feed(&rules, RX(0x60, 0x38, 0x12, 0x34));
+    CHECK(scout_rules_watched(&rules) == scout_rules_reader_filters(ScoutReaderIronLogic));
+    CHECK(scout_rules_verdict(&rules) == ScoutVerdictOk);
+    CHECK(scout_rules_done(&rules, false));
+    // It rules out no tag; Test tag can't run it
+    const char* names[NAMES_MAX];
+    CHECK(fitting(ScoutReaderIronLogic, IL_TP, names) == 8);
+    CHECK(
+        scout_rules_tag_filters(ScoutReaderIronLogic) ==
+        (scout_rules_reader_filters(ScoutReaderIronLogic) & ~IL_TP));
+    CHECK(
+        scout_rules_tag_filters(ScoutReaderVizit) == scout_rules_reader_filters(ScoutReaderVizit));
+
+    // Any frame to the card before the first AUTH is a probe: TP is off. Polling an idle card is
+    // none
+    const struct {
+        ScoutFrame frame;
+        bool probe;
+    } before[] = {
+        {RX_SHORT(0x26), true},
+        {RX_SHORT(0x50), true},
+        {IL_RATS, true},
+        {RX_CRC(0x30, 0x04), true},
+        {HALT, true},
+        {IL_ENC_WRITE, true}, // too long to check: no AUTH
+        {unanswered(RX_SHORT(0x26)), false},
+        {unanswered(RX_SHORT(0x52)), false},
+        {IL_BLIND_SELECT, false},
+        {RX_CRC(0x61, 0x00), false}, // the first AUTH, key B
+    };
+    for(size_t i = 0; i < sizeof(before) / sizeof(before[0]); i++) {
+        il_reset(&rules);
+        feed(&rules, activated);
+        feed(&rules, before[i].frame);
+        feed(&rules, activated);
+        feed(&rules, IL_AUTH);
+        const bool off = scout_rules_watched(&rules) & IL_TP;
+        if(off != before[i].probe) printf("  case %zu\n", i);
+        CHECK(off == before[i].probe);
+    }
+    // A probe in an earlier poll counts: OTP 1's REQA, after which the reader polls again
+    il_reset(&rules);
+    feed(&rules, activated);
+    il_watch(&rules, IL_NO_PAUSE);
+    feed(&rules, activated);
+    feed(&rules, IL_AUTH);
+    CHECK(scout_rules_watched(&rules) & IL_TP);
+    // A broken frame may have been TP's AUTH: no probe, so unknown
+    il_reset(&rules);
+    feed(&rules, activated);
+    feed(&rules, RX(0x60, 0x38, 0x12, 0x34));
+    feed(&rules, activated);
+    feed(&rules, IL_AUTH);
+    CHECK(!(scout_rules_watched(&rules) & IL_TP));
+    CHECK(scout_rules_may_check(&rules) & IL_TP);
+    // After the first AUTH a probe says nothing of TP
+    feed(&rules, IL_NT);
+    feed(&rules, IL_NR_AR);
+    feed(&rules, activated);
+    feed(&rules, RX_SHORT(0x26));
+    CHECK(!rules.pre_auth);
+
+    // A frame lost before the guard may have been a probe, and the guard a mistake: scan again
+    il_reset(&rules);
+    feed(&rules, activated);
+    feed(&rules, IL_AUTH);
+    rules.dropped = 1;
+    CHECK(feed(&rules, tp_after(1)) == IL_TP);
+    CHECK(scout_rules_verdict(&rules) == ScoutVerdictMissedFrames);
+    CHECK(!scout_rules_done(&rules, true));
+
+    // A garbled frame before it may have been MF3's RATS, and the guard a mistake: MF3 unknown
+    il_reset(&rules);
+    feed(&rules, activated);
+    feed(&rules, RX(0xE0, 0x80, 0x12, 0x34));
+    feed(&rules, activated);
+    feed(&rules, IL_AUTH);
+    feed(&rules, tp);
+    CHECK(scout_rules_found(&rules) == IL_TP);
+    CHECK(scout_rules_may_check(&rules) & SCOUT_FILTER_BIT(ScoutFilterIlMf3));
+
+    // The emulation's word wins over a probe it never saw, such as one to an idle card
+    il_reset(&rules);
+    feed(&rules, activated);
+    feed(&rules, unanswered(RX_SHORT(0x40)));
+    feed(&rules, activated);
+    feed(&rules, IL_AUTH);
+    feed(&rules, tp);
+    CHECK(rules.pre_auth);
+    CHECK(scout_rules_found(&rules) == IL_TP);
+    CHECK(scout_rules_verdict(&rules) == ScoutVerdictOk);
+
+    // TP's tell is known only on SAK 08 cards: with another SAK a probe settles nothing
+    scout_rules_reset(&rules, ScoutReaderIronLogic, false, 0x18, true);
+    feed(&rules, activated);
+    feed(&rules, RX_SHORT(0x26));
+    feed(&rules, activated);
+    feed(&rules, IL_AUTH);
+    CHECK(rules.pre_auth);
+    CHECK(scout_rules_may_check(&rules) & IL_TP);
+
+    // Vizit has no TP
+    vizit_reset(&rules);
+    CHECK(feed(&rules, tp) == 0);
+    CHECK(!rules.hits[ScoutFilterIlTp]);
+}
+
+// The emulation's side: only a probe some setting sends rules TP out, as noise may hide its AUTH
+static void test_il_tp_tell(void) {
+    const struct {
+        size_t bits;
+        uint8_t cmd;
+        ScoutTpTell tell;
+    } cases[] = {
+        {7, 0x26, ScoutTpTellProbe},
+        {7, 0x52, ScoutTpTellProbe},
+        {7, 0x50, ScoutTpTellProbe},
+        {7, 0x40, ScoutTpTellProbe},
+        {7, 0x60, ScoutTpTellNone},
+        {7, 0x7F, ScoutTpTellNone},
+        {4, 0x26, ScoutTpTellNone},
+        {16, 0x60, ScoutTpTellAuth},
+        {16, 0x61, ScoutTpTellAuth},
+        {36, 0x60, ScoutTpTellAuth}, // the pins' frame, parity in
+        {16, 0xE0, ScoutTpTellProbe},
+        {16, 0x30, ScoutTpTellProbe},
+        {16, 0x50, ScoutTpTellProbe},
+        {36, 0x30, ScoutTpTellProbe},
+    };
+    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const ScoutTpTell tell = scout_rules_tp_tell(cases[i].bits, cases[i].cmd);
+        if(tell != cases[i].tell) printf("  case %zu\n", i);
+        CHECK(tell == cases[i].tell);
+    }
+}
+
 int main(void) {
     test_genuine_flow();
     test_second_hit_is_not_new();
@@ -1727,6 +1906,8 @@ int main(void) {
     test_il_otp2_unsure();
     test_il_otp2_unknown_on_wrong_keys();
     test_il_auth_steps();
+    test_il_tp();
+    test_il_tp_tell();
 
     if(failures) {
         printf("%d check(s) failed\n", failures);

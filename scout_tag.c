@@ -5,7 +5,7 @@
 #include <string.h>
 
 uint32_t scout_tag_filters(const ScoutTagTest* test) {
-    return scout_rules_reader_filters(test->reader);
+    return scout_rules_tag_filters(test->reader);
 }
 
 bool scout_tag_frame_answered(const ScoutTagFrame* frame) {

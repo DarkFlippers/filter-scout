@@ -19,7 +19,7 @@ catch it (see [Test tag](#test-tag)).
 |:---:|:---:|
 | ![Start screen: Scan reader, Advanced scan and Test tag](screenshots/start.png) | ![Scan screen: an Iron Logic reader with only MF3 on is done: MF3 filled, EMU and Gen1 not seen, OTP1 and OTP2 unknown in dotted frames; Left scans again, OK opens the results](screenshots/scan.png) |
 | **What it checks** | **One check in detail (OK)** |
-| ![Results, scrolled down: OTP 1 and OTP 2 unknown, MF3 seen once, in 5 polls, 2 of them full; Left scans again, Right opens the tags](screenshots/results.png) | ![OTP 2: seen once in 9 polls, then how the reader times the card's nonce](screenshots/otp2.png) |
+| ![Results, scrolled down: OTP 1 and OTP 2 unknown, MF3 seen once, in 5 polls, 2 of them full; Left scans again, Right opens the tags](screenshots/results.png) | ![OTP 2: seen once in 9 polls, then how the reader times the tag's nonce](screenshots/otp2.png) |
 | **Tags that fit (Right)** | **A tag in detail (OK)** |
 | ![Tags: Zero, MF-3.2, MF-4 and more below; the footer lists the checks OTP1?, OTP2? and MF3](screenshots/tags.png) | ![Zero (Gen1): fails Gen1, not run here; passes EMU, OTP1, OTP2 and MF3](screenshots/tag.png) |
 | **Testing a tag on Iron Logic** | **Its results (OK)** |
@@ -39,19 +39,20 @@ catch it (see [Test tag](#test-tag)).
 
 ### Iron Logic (Classic dumps)
 
-MF3's `RATS` comes first, right after the first SAK, and the reader selects the card again. The
+MF3's `RATS` comes first, right after the first SAK, and the reader selects the tag again. The
 next two come right after the select, in this order, before the reader's first `AUTH`. After any
 answer to the Gen1 probe the reader never authenticates. OTP 2 shows at the end of the reader's
-pass.
+pass. TP, in beta, turns all the others off.
 
 | Filter | What the reader does | Fails it |
 |---|---|---|
-| **Gen1** | Sends `50`, then `40`, each in 7 bits, to the selected card: the first byte of `HALT` cut short, then the wake-up of the Gen1 backdoor. A genuine card ignores both. The reader sends both or neither, so they count as one check | A Gen1 magic tag like Zero (Gen1), which ACKs the `40`, and an emulator that NAKs the `50`, like Flipper's Classic emulation before Unleashed unlshd-096 |
-| **OTP 1** (OTP1) | Sends `REQA` to the selected card, then one RF pause with no frame around it, then a `SELECT` with no anticollision before it. The pause puts a genuine card back to idle, so it ignores the `SELECT`. Iron Logic aims this filter at OTP (FUID) blanks, whose UID is written once | OTP (FUID) and MF-8 (CUID): they miss the pause and answer the `SELECT`, so the reader fakes its `AUTH` and never accepts them |
-| **OTP 2** (OTP2) | Times the card's nonce (`nT`) after its first `AUTH`: one in the earliest slot ISO 14443-A allows (+0), or sooner, fails. Alone, it spoils that `AUTH` on purpose, then tries block 1 the same way and never reads the card. With OTP 2+, usually on with it, the reader reads the card, then authenticates to sector 2, writes a new value to block 8 and rejects the card. It never touches sector 2 on a card it accepts | OTP 2.0, which answers at +0. MF-3.2 (CUID static nonce) answers 6 slots later and passes |
-| **MF3** | Sends `RATS` (`E0 80`) right after the first SAK, then selects the card again. Later it times the card's answers: it rejects a card whose `nT` comes 6 slots after +0 and whose `READ` data comes in slot +1, if the card also NAKed the `RATS`. Only to cards whose SAK is `08` | MF-3 (CUID), and some OTP (FUID) batches. The others differ in at least one sign: a silent `RATS` passes |
+| **Gen1** | Sends `50`, then `40`, each in 7 bits, to the selected tag: the first byte of `HALT` cut short, then the wake-up of the Gen1 backdoor. A genuine tag ignores both. The reader sends both or neither, so they count as one check | A Gen1 magic tag like Zero (Gen1), which ACKs the `40`, and an emulator that NAKs the `50`, like Flipper's Classic emulation before Unleashed unlshd-096 |
+| **OTP 1** (OTP1) | Sends `REQA` to the selected tag, then one RF pause with no frame around it, then a `SELECT` with no anticollision before it. The pause puts a genuine tag back to idle, so it ignores the `SELECT`. Iron Logic aims this filter at OTP (FUID) blanks, whose UID is written once | OTP (FUID) and MF-8 (CUID): they miss the pause and answer the `SELECT`, so the reader fakes its `AUTH` and never accepts them |
+| **OTP 2** (OTP2) | Times the tag's nonce (`nT`) after its first `AUTH`: one in the earliest slot ISO 14443-A allows (+0), or sooner, fails. Alone, it spoils that `AUTH` on purpose, then tries block 1 the same way and never reads the tag. With OTP 2+, usually on with it, the reader reads the tag, then authenticates to sector 2, writes a new value to block 8 and rejects the tag. It never touches sector 2 on a tag it accepts | OTP 2.0, which answers at +0. MF-3.2 (CUID static nonce) answers 6 slots later and passes |
+| **MF3** | Sends `RATS` (`E0 80`) right after the first SAK, then selects the tag again. Later it times the tag's answers: it rejects a tag whose `nT` comes 6 slots after +0 and whose `READ` data comes in slot +1, if the tag also NAKed the `RATS`. Only to tags whose SAK is `08` | MF-3 (CUID), and some OTP (FUID) batches. The others differ in at least one sign: a silent `RATS` passes |
+| **TP** (beta) | Keeps a counter for each tag. Each time it lets the tag in, it writes a new value to the tag, encrypted, and next time reads it back: a tag with an old value is rejected. With TP on, the reader runs no other filter | No tag: a copy of the tag's current dump passes. But only the tag used last keeps working: the reader rejects the other one |
 
-The pause never reaches the emulation. The selected card ignores the reader's first `REQA`; the
+The pause never reaches the emulation. The selected tag ignores the reader's first `REQA`; the
 app answers the next one itself, then watches for the pause straight off the NFC chip's pins
 (transparent mode, interrupts off for up to 2.3 ms) and takes the `SELECT` there too, so the
 emulation ignores that `SELECT`, pause or not, and the reader polls again. With Gen1 on, `50`
@@ -62,10 +63,10 @@ shows under **Other commands** as `26(7)`. Anything else, a pause alone of anoth
 included, or a watch that could not read the pins, leaves OTP 1 at `?` until an OTP 1 shows.
 OTP 1's page shows the last pause alone: its width and how long before the next frame it came.
 
-The app counts MF3 at a `RATS` to the selected card. In every trace so far, MF3 sends it only to
-cards whose SAK is `08`, so with a dump of another SAK, MF3 can't show and stays `?`; Test tag
+The app counts MF3 at a `RATS` to the selected tag. In every trace so far, MF3 sends it only to
+tags whose SAK is `08`, so with a dump of another SAK, MF3 can't show and stays `?`; Test tag
 shows MF3 as `?` for such a tag too. The reader's SmartMX option also sends a `RATS`, only to
-cards whose SAK is `28`, at the end of its pass: that one goes to Other commands.
+tags whose SAK is `28`, at the end of its pass: that one goes to Other commands.
 
 The firmware's own emulation can't answer at +0: its `nT` comes 8 slots late at best. So for
 Classic dumps the app runs its own emulation (from the firmware's, GPLv3). Right after each select
@@ -78,8 +79,25 @@ every `AUTH` went through on the dump's keys, each answered at +0, ended by the 
 checks (two selects in a row with nothing after them). Anything less, a lost frame too, leaves it
 at `?`.
 
-**Scan reader** can't settle OTP 2: Iron Logic keys are set per card, the built-in dump has none
-of them, so no `AUTH` goes through. Use **Advanced scan** with your card's dump.
+**Scan reader** can't settle OTP 2: Iron Logic keys are set per tag, the built-in dump has none
+of them, so no `AUTH` goes through. Use **Advanced scan** with your tag's dump.
+
+TP is in beta: it is worked out from one reader's Proxmark3 traces, all of tags whose SAK is
+`08`. With TP on, the reader sends the selected tag nothing before its first `AUTH`. Every other
+setting probes there first, a `REQA` at least. So the emulation counts TP at the scan's first
+`AUTH` if no frame reached the tag before it, and calls it off at the first probe that did. A
+broken frame or noise decides nothing: it may have been TP's `AUTH`, which the reader sends
+again.
+
+Once it sees TP, the emulation lets none of the reader's `AUTH`s through until the scan ends, as a
+tag without the reader's keys would. The reader never reads the tag's value, nor writes a new
+one, so **Advanced scan** on your tag's dump leaves the tag as it was. With TP on the reader runs
+no other filter, so the scan ends right there, unless a frame was lost before the `AUTH`: that
+one may have been a probe, so scan again. After **Advanced scan** a screen says your tag is
+safe; **Scan reader**'s dump has none of the reader's keys, so it never could write.
+
+With a dump of another SAK, TP stays `?` and nothing holds the reader off: if it has TP on, an
+**Advanced scan** may let it write a new value to the emulation, and your tag is then rejected.
 
 Anything else the reader sends the emulated tag outside the usual flow (read, password and
 version for Vizit; select, `HALT` and `AUTH` for Iron Logic) is listed under **Other commands**,
@@ -92,8 +110,9 @@ that traces unanswered frames (API 88.33) shows it. On older firmware the app st
 filter shows `?` instead of `no`, and the others work as before.
 
 A filter at `?` may have run unseen, so **Tags** counts it: a blank that fails it is not listed,
-and the footer, which lists the checks counted, marks it, as in `Gen1 OTP1? OTP2? MF3`. Iron
-Logic's filters show on any firmware the app runs on.
+and the footer, which lists the checks counted, marks it, as in `Gen1 OTP1? OTP2? MF3`. TP
+rules out no tag, so the footer names it only once seen, never with a `?`. Iron Logic's filters
+show on any firmware the app runs on.
 
 ## Which tag
 
@@ -124,6 +143,9 @@ Magic tags used to get past Iron Logic readers. Tags shows the short name; a tag
 | MF-4 | ✅ | ✅ | ✅ | ✅ |
 | Gen4 | ✅ | ✅ | ✅ | ✅ |
 
+Every tag passes TP, with a copy of the tag's current dump, so it has no column: once the copy
+is used, the original is rejected, and the other way round.
+
 The MF3 column comes from Proxmark3 timings of 14 tags against a reader, and from tapping the
 tags on it. Some OTP (FUID) batches fail MF3 and some pass: Tags marks it with `*` and counts it
 as a pass. OK on a tag opens its page: its full name, what its `*` means, then the filters it
@@ -138,10 +160,10 @@ reader skips that filter, so its page says `Fails: OTP1 (not run here)`.
 2. Hold the Flipper to the reader. The chips at the bottom fill as the reader runs each filter;
    a dotted one is unknown so far.
 3. Wait for **DONE**: the scan stops by itself once the reader is done (a second full check, the
-   end of an Iron Logic reader's pass, a second rejection of the dump, or a second of quiet after
-   the first), shows a check mark and
-   vibrates twice. **OK** or Back stops it sooner. Back before the reader sent anything goes
-   back to the menu instead of the results.
+   end of an Iron Logic reader's pass, TP seen, a second rejection of the dump, or a second of
+   quiet after the first), shows a check mark and vibrates twice. **OK** or Back stops it
+   sooner. Back before the reader sent anything goes back to the menu instead of the results.
+   After **Advanced scan**, TP seen shows a note first: **OK** closes it.
 4. **OK** opens the results, then **Right** the tags that fit. OK on a result opens what this
    reader did, then the article on that filter; OK on a tag opens its page.
 5. **Left**, on the scan or on the results, scans again with the same dump, counts cleared.
@@ -194,9 +216,11 @@ the field off.
 | Filter | What the app sends | Caught when the tag |
 |---|---|---|
 | **Gen1** | select, then `50` in 7 bits and, if the tag stayed silent, `40` | answers either, e.g. an emulator's NAK to the `50` or a Gen1 tag's ACK to the `40` |
-| **OTP 1** | the reader's flow with OTP 1 alone: select, up to two `REQA`s until an `ATQA` (a genuine card ignores the first), one RF pause, a `SELECT` with no anticollision, then `REQA` and `SELECT` again | answers no `REQA`, answers the `SELECT` after the pause, or doesn't send a valid SAK to the next poll |
+| **OTP 1** | the reader's flow with OTP 1 alone: select, up to two `REQA`s until an `ATQA` (a genuine tag ignores the first), one RF pause, a `SELECT` with no anticollision, then `REQA` and `SELECT` again | answers no `REQA`, answers the `SELECT` after the pause, or doesn't send a valid SAK to the next poll |
 | **OTP 2** | select, then `AUTH` | sends its nonce before slot +1, even once |
 | **MF3** | select, then `RATS`, 3 times; select, then `READ` of block 4 with no `AUTH` | sends its nonce within a slot of +6 (mask steps 26 to 31), NAKs that `READ` with `4` in slot +1, and NAKs the `RATS` |
+
+TP checks the tag's data, not its chip, so Test tag does not run it.
 
 1. Pick **Test tag** on the start screen, then the reader: **Vizit** or **Iron Logic**.
 2. Hold the tag to the Flipper's back. Once it finds the tag, the UID goes to the top right and
@@ -260,7 +284,7 @@ app counts a poll as a **full check** (Results: `Polls: N (M full)`) when:
   the tag refused a command with a NAK, which puts it to sleep for the rest of the poll (the OTP
   write test ends that way);
 - Iron Logic: the reader sent its first `AUTH`, as every filter but OTP 2 comes before it.
-  Everything after the card's nonce is encrypted: the app reads only frame lengths, to tell
+  Everything after the tag's nonce is encrypted: the app reads only frame lengths, to tell
   whether each `AUTH` went through on the dump's keys (OTP 2 needs a pass where all did).
 
 Results shows `?` instead of `no` for anything not seen, and Tags shows a reason instead of a
