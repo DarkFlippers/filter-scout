@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The screens are drawn with [Ink](https://github.com/DarkFlippers/flipper-ink) 1.1, the UI kit shared with Dallas Tester, Varta and Sniffer Card. The animation, the filter chips and the icons are still the app's own. Some text on the scan screen and in the headers moves by a pixel; nothing else looks or works differently
+- The screens are drawn with [Ink](https://github.com/DarkFlippers/flipper-ink) 1.1, a UI kit for Flipper apps. The animation, the filter chips and the icons are still the app's own. Some text on the scan screen and in the headers moves by a pixel; nothing else looks or works differently
 
 ## 1.10
 
