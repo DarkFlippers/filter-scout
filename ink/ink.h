@@ -109,7 +109,8 @@ void ink_row(
     bool scrollbar);
 
 /** Mark a row of your own as focused by inverting it, so its text and pictures turn white. Any size
- *  from 3x3. Draw the row first, in black on empty ground, and call this once, last. */
+ *  from 3x3. Draw the row first, in black on a blank background, then call this once: a second call
+ *  undoes it. */
 void ink_focus(Canvas* canvas, int32_t x, int32_t y, int32_t width, int32_t height);
 
 /** Scrollbar for rows; draws nothing when all fit. */
@@ -145,7 +146,7 @@ void ink_verdict(
     const char* line2);
 
 /** The text of ink_verdict alone, at x and at most width wide. For a picture or an animation of your
- *  own beside it. */
+ *  own beside it. The height is fixed: baselines at y 26, 37 and 47. */
 void ink_verdict_text(
     Canvas* canvas,
     int32_t x,

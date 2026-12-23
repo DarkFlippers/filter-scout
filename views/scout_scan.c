@@ -181,7 +181,8 @@ static void scout_scan_draw(Canvas* canvas, void* data) {
         // Iron Logic and a 7-byte UID: the chips tell the reader, only the header the UID
         ink_header(canvas, info, NULL);
     } else {
-        // Two calls: ink_header alone would keep a long file name and cut the type
+        // The name goes in separately, so a long one is cut and the type stays whole: ink_header
+        // would cut the type first
         ink_header(canvas, NULL, info);
         canvas_set_font(canvas, FontPrimary);
         ink_str_fit(canvas, 2, 11, model->file, room);
@@ -224,7 +225,8 @@ static void scout_scan_draw(Canvas* canvas, void* data) {
         if(status->hold) {
             line2 = "Keep holding";
         } else if(status->state == ScoutScanStateQuiet) {
-            line2 = NULL; // maybe all this reader does: OK needn't wait for DONE
+            // The OK hint goes here: this may be all the reader does, so don't wait for DONE
+            line2 = NULL;
         }
         scout_scan_draw_text(canvas, title, line, line2);
         if(!line2) scout_scan_draw_hint(canvas, 48, "OK", "Results");

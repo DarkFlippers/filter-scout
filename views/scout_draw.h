@@ -1,6 +1,6 @@
 #pragma once
 
-// What Ink doesn't have: the app's own icons.
+// The app's icons. Some are drawn by Ink, the rest here.
 
 #include <gui/canvas.h>
 
